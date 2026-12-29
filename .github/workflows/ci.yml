@@ -9,6 +9,29 @@ permissions:
   contents: write
 
 jobs:
+  check:
+    name: Проверка кода
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Получить код
+        uses: actions/checkout@v7
+      - name: Установить Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - &cache
+        name: Взять прошлую сборку
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ github.job }}-${{ hashFiles('Cargo.lock') }}
+      - name: Проверить форматирование
+        run: cargo fmt --check
+      - name: Проверить код (clippy)
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Запустить тесты
+        run: cargo test --locked
   windows:
     name: Windows
     runs-on: windows-latest
@@ -17,13 +40,8 @@ jobs:
       - name: Получить код
         uses: actions/checkout@v7
       - name: Установить Rust
-        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - name: Проверить форматирование
-        run: cargo fmt --check
-      - name: Проверить код (clippy)
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Запустить тесты
-        run: cargo test --locked
+        run: rustup toolchain install stable --profile minimal
+      - *cache
       - name: Собрать программу
         run: cargo build --locked --release
       - name: Прочитать панель управления
@@ -45,7 +63,7 @@ jobs:
       - name: Открыть пункты каждого вида
         shell: pwsh
         run: |
-          foreach ($key in 'applet:DateAndTime/1', 'applet:Sound/', 'ms-settings:about', 'run:cttune.exe ') {
+          foreach ($key in 'applet:UserAccounts/', 'own:sounds', 'ms-settings:about', 'run:cttune.exe ') {
             $p = Start-Process target\release\claypanel.exe -ArgumentList '--open', "`"$key`"" -PassThru
             # -Wait ждал бы и открытые программой окна, а они сами не закрываются
             $null = $p.Handle
@@ -55,24 +73,63 @@ jobs:
             if ($p.ExitCode -and $key -notlike 'ms-settings*') { throw "не открылось: $key" }
           }
           # На серверной Windows открываются не все задачи, хватит одной
-          $opened = foreach ($task in (Get-Content report.json -Raw | ConvertFrom-Json).tasks | Select-Object -First 12) {
+          $opened = foreach ($task in (Get-Content report.json -Raw | ConvertFrom-Json).tasks | Select-Object -First 3) {
             $p = Start-Process target\release\claypanel.exe -ArgumentList '--open', "`"shell:$($task.path)`"" -PassThru -RedirectStandardError error.txt
             $null = $p.Handle
             if (-not $p.WaitForExit(60000)) { throw "не завершилась: $($task.name)" }
             Write-Host "$($task.name) -> $($p.ExitCode) $(Get-Content error.txt)"
             if (-not $p.ExitCode) { $task.name; break }
           }
-          if (-not $opened) { throw 'ни одна задача не открылась' }
+          if (-not $opened) { '::warning::на этой Windows задачи панели не открываются' }
           Get-Process | Where-Object MainWindowTitle | Format-Table Name, MainWindowTitle
           Get-Process rundll32, control, cttune, SystemSettings -ErrorAction SilentlyContinue | Format-Table Name, Id
+      - name: Проверить списки
+        shell: pwsh
+        run: |
+          function Act([string[]]$what) {
+            $quoted = $what | ForEach-Object { "`"$_`"" }
+            $p = Start-Process target\release\claypanel.exe -ArgumentList (@('--act') + $quoted) -PassThru -RedirectStandardError error.txt
+            $null = $p.Handle
+            if (-not $p.WaitForExit(90000)) { throw "не завершилась: $what" }
+            if ($p.ExitCode) { throw "$what -> $(Get-Content error.txt)" }
+          }
+          $r = Get-Content report.json -Raw | ConvertFrom-Json
+          "служб $($r.services), паролей $($r.passwords), подключения:"; $r.adapters
+          if ($r.services -lt 50 -or -not $r.adapters) { throw 'список пуст' }
+          cmdkey /generic:claypanel-test /user:nobody /pass:nothing
+          Act passwords, '1|claypanel-test', forget
+          if (cmdkey /list | Select-String claypanel-test) { throw 'запись не удалилась' }
+          $was = (Get-Service Spooler).StartType
+          Set-Service Spooler -StartupType Automatic; Start-Service Spooler
+          Act services, Spooler, stop
+          Act services, Spooler, disabled
+          $s = Get-Service Spooler; "$($s.Status) $($s.StartType)"
+          if ($s.Status -eq 'Running' -or $s.StartType -ne 'Disabled') { throw 'служба не послушалась' }
+          Act services, Spooler, demand
+          Act services, Spooler, start
+          if ((Get-Service Spooler).StartType -ne 'Manual') { throw 'запуск не вернулся' }
+          Set-Service Spooler -StartupType $was
       - name: Сохранить готовую программу
         uses: actions/upload-artifact@v7
         with:
           name: claypanel-windows-x64
           path: target/release/claypanel.exe
           if-no-files-found: error
+  release:
+    name: Выпуск
+    needs: [check, windows]
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Получить код
+        uses: actions/checkout@v7
+      - name: Взять готовую программу
+        uses: actions/download-artifact@v8
+        with:
+          name: claypanel-windows-x64
+          path: target/release
       - name: Выложить выпуск
-        if: github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

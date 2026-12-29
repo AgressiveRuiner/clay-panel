@@ -4,6 +4,8 @@
 mod installed;
 #[path = "knobs.rs"]
 mod knobs;
+#[path = "lists.rs"]
+mod lists;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -25,8 +27,9 @@ use windows::core::{BOOL, GUID, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use crate::catalog::{self, Target};
 use crate::i18n::tr;
-use crate::pages::{self, Kind, Knob};
+use crate::pages::{self, Kind, Knob, Own};
 use crate::programs::{Action, Picture, Program};
+use crate::things::Thing;
 pub use knobs::{battery, get, options};
 
 use crate::{Computer, Found, Native, TITLE};
@@ -139,9 +142,7 @@ fn system_file(exe: &str) -> PathBuf {
 fn command(target: &Target) -> (HSTRING, HSTRING) {
     match target {
         // Свою страницу показывает окно, сюда она не доходит.
-        Target::Own(page) => {
-            (system_file("control.exe").as_os_str().into(), format!("/name Microsoft.{}", page.classic().0).into())
-        }
+        Target::Own(page) => command(&page.old_window()),
         Target::Link(link) => ((*link).into(), HSTRING::new()),
         Target::Settings(page) => (format!("ms-settings:{page}").into(), HSTRING::new()),
         Target::Applet(name, page) => {
@@ -269,6 +270,7 @@ struct Shared {
     stuck: Option<&'static str>,
     programs: Option<Vec<Program>>,
     pictures: Vec<Picture>,
+    things: Option<(Own, Vec<Thing>)>,
 }
 
 /// Оболочка живёт в своём потоке: чтение задач занимает заметное время, а запуск может ждать ответа Windows.
@@ -285,6 +287,9 @@ enum Job {
     /// Прочитать программы. Значки тех, что уже показаны, не нужны.
     Programs(Vec<String>),
     Program(Program, Action),
+    Things(Own),
+    /// Что сделать с пунктом списка.
+    Act(Own, String, &'static str),
 }
 
 /// Процессы «Параметров» этого сеанса.
@@ -439,6 +444,21 @@ impl Shell {
                             lock(&changed)();
                         });
                     }
+                    Job::Things(page) => {
+                        std::thread::spawn(move || {
+                            let all = lists::list(page);
+                            lock(&state).things = Some((page, all));
+                            lock(&changed)();
+                        });
+                    }
+                    Job::Act(page, id, key) => {
+                        std::thread::spawn(move || {
+                            apartment();
+                            let result = lists::act(page, &id, key);
+                            finish(&state, result, ("Не вышло", "Did not work", "Nu a reușit"));
+                            lock(&changed)();
+                        });
+                    }
                     // Перемены идут по порядку.
                     Job::Set(knob, value) => {
                         let result = knobs::set(knob, value);
@@ -457,6 +477,18 @@ impl Shell {
 
     pub fn open(&self, target: &Target) {
         let _ = self.send.send(Job::Open(target.clone()));
+    }
+
+    pub fn read_things(&self, page: Own) {
+        let _ = self.send.send(Job::Things(page));
+    }
+
+    pub fn things(&self) -> Option<(Own, Vec<Thing>)> {
+        lock(&self.shared).things.take()
+    }
+
+    pub fn act(&self, page: Own, id: String, key: &'static str) {
+        let _ = self.send.send(Job::Act(page, id, key));
     }
 
     pub fn read_programs(&self, known: Vec<String>) {
@@ -565,6 +597,10 @@ pub fn report(path: &str) {
     let value = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "programs": programs,
+        "services": lists::list(Own::Services).len(),
+        "adapters": lists::list(Own::Network).iter().map(|t| format!("{}: {}", t.name, t.state)).collect::<Vec<_>>(),
+        // Имена паролей в отчёт не попадают.
+        "passwords": lists::list(Own::Passwords).len(),
         "knobs": values,
         "names": found.names,
         "missing": missing,
@@ -593,6 +629,16 @@ pub fn open(key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Одно действие из списка, для проверки.
+pub fn act(page: &str, id: &str, key: &str) -> Result<(), String> {
+    apartment();
+    let all = [Own::Services, Own::Network, Own::Passwords];
+    let page = all.into_iter().find(|p| p.key() == page).ok_or("нет такого списка")?;
+    let there = lists::list(page).into_iter().find(|t| t.id == id).ok_or("нет такого пункта")?;
+    let act = there.acts.iter().find(|a| a.key == key).ok_or("сейчас это невозможно")?;
+    lists::act(page, id, act.key).map_err(|e| e.message())
+}
+
 /// Меняет каждую настройку своих страниц, читает обратно и возвращает прежнюю.
 /// Схему питания, указатели, кнопки мыши и Проводник не трогает без `--all`: их перемена заметна.
 pub fn selftest(path: &str, all: bool) {
@@ -600,7 +646,8 @@ pub fn selftest(path: &str, all: bool) {
     let mut lines = Vec::new();
     for page in pages::ALL {
         for row in pages::groups(page, battery()).into_iter().flat_map(|g| g.rows) {
-            let visible = page == pages::Own::Explorer || matches!(row.knob, Knob::Plan | Knob::Pointers | Knob::Swap);
+            let visible = !matches!(page, Own::Mouse | Own::Keyboard | Own::Power)
+                || matches!(row.knob, Knob::Plan | Knob::Pointers | Knob::Swap);
             let Some(before) = get(row.knob) else {
                 lines.push(format!("{:?}: не читается", row.knob));
                 continue;

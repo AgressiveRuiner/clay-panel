@@ -10,6 +10,9 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{GUID, HSTRING, PWSTR, Result, w};
 
+#[path = "knobs_more.rs"]
+mod more;
+
 use crate::pages::Knob;
 
 const CURSORS: &str = "Control Panel\\Cursors";
@@ -123,6 +126,10 @@ fn explorer(knob: Knob) -> Option<Place> {
         Knob::FullPath => (CABINET, "FullPath", 0, flag),
         Knob::Recent => (EXPLORER, "ShowRecent", 1, flag),
         Knob::Frequent => (EXPLORER, "ShowFrequent", 1, flag),
+        Knob::TaskbarAnimate => (ADVANCED, "TaskbarAnimations", 1, flag),
+        Knob::IconShadow => (ADVANCED, "ListviewShadow", 1, flag),
+        Knob::GlassSelect => (ADVANCED, "ListviewAlphaSelect", 1, flag),
+        Knob::Thumbnails => (ADVANCED, "IconsOnly", 0, Some((0, 1))),
         _ => return None,
     })
 }
@@ -283,7 +290,7 @@ pub fn options(knob: Knob) -> Vec<(i64, String)> {
     let names: Vec<String> = match knob {
         Knob::Plan => plans().into_iter().map(|p| p.1).collect(),
         Knob::Pointers => schemes().into_iter().map(|s| s.name).collect(),
-        _ => Vec::new(),
+        _ => more::options(knob),
     };
     names.into_iter().enumerate().map(|(i, n)| (i as i64, n)).collect()
 }
@@ -334,7 +341,7 @@ pub fn get(knob: Knob) -> Option<i64> {
             let exact = all.iter().position(|s| s.id == now.id && s.paths == now.paths);
             exact.or_else(|| all.iter().position(|s| same(s, &now))).map(|i| i as i64)
         }
-        _ => None,
+        _ => more::get(knob),
     }
 }
 
@@ -394,6 +401,6 @@ pub fn set(knob: Knob, value: i64) -> Result<()> {
             Some(scheme) => apply_scheme(scheme),
             None => Err(ERROR_NOT_FOUND.into()),
         },
-        _ => Err(ERROR_NOT_SUPPORTED.into()),
+        _ => more::set(knob, value),
     }
 }

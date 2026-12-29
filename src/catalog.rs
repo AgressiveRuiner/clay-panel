@@ -245,7 +245,7 @@ pub fn sections() -> Vec<Section> {
                     ("Службы", "Services", "Servicii"),
                     ("Что работает в фоне", "What runs in the background", "Ce rulează în fundal"),
                     "services.msc",
-                    Run("mmc.exe", "services.msc"),
+                    Page(Own::Services),
                 ),
                 item(
                     ("Планировщик заданий", "Task Scheduler", "Planificator de activități"),
@@ -300,10 +300,14 @@ pub fn sections() -> Vec<Section> {
                     Settings("network-wifi"),
                 ),
                 item(
-                    ("Центр управления сетями", "Network and Sharing Center", "Centru rețea și partajare"),
-                    ("Классическое окно", "The classic window", "Fereastra clasică"),
-                    "общий доступ sharing",
-                    Applet("NetworkAndSharingCenter", ""),
+                    ("Подключения и адреса", "Connections and addresses", "Conexiuni și adrese"),
+                    (
+                        "Адаптеры, IP, DNS, включение и отключение",
+                        "Adapters, IP, DNS, enable and disable",
+                        "Adaptoare, IP, DNS, activare și dezactivare",
+                    ),
+                    "центр управления сетями network and sharing center ncpa mac",
+                    Page(Own::Network),
                 ),
                 item(
                     ("Общий доступ", "Sharing", "Partajare"),
@@ -417,13 +421,9 @@ pub fn sections() -> Vec<Section> {
                 ),
                 item(
                     ("Звуковые схемы", "Sound schemes", "Scheme de sunete"),
-                    (
-                        "Системные звуки и редкие параметры",
-                        "System sounds and rare options",
-                        "Sunete de sistem și opțiuni rare",
-                    ),
-                    "звук mmsys",
-                    Applet("Sound", ""),
+                    ("Звуки уведомлений и ошибок", "Notification and error sounds", "Sunete de notificare și eroare"),
+                    "mmsys.cpl системные звуки без звука",
+                    Page(Own::Sounds),
                 ),
                 item(
                     ("Устройства и принтеры", "Devices and printers", "Dispozitive și imprimante"),
@@ -603,7 +603,7 @@ pub fn sections() -> Vec<Section> {
                     ("Сохранённые пароли", "Saved passwords", "Parole salvate"),
                     ("Диспетчер учётных данных", "Credential Manager", "Manager acreditări"),
                     "credential учетные данные",
-                    Applet("CredentialManager", ""),
+                    Page(Own::Passwords),
                 ),
                 item(
                     ("Почта и учётные записи", "Email and accounts", "E-mail și conturi"),
@@ -698,12 +698,12 @@ pub fn sections() -> Vec<Section> {
                 item(
                     ("Визуальные эффекты", "Visual effects", "Efecte vizuale"),
                     (
-                        "Анимация, прозрачность, полосы прокрутки",
-                        "Animation, transparency, scrollbars",
-                        "Animație, transparență, bare de derulare",
+                        "Анимация, тени, сглаживание шрифтов",
+                        "Animation, shadows, font smoothing",
+                        "Animație, umbre, netezirea fonturilor",
                     ),
-                    "",
-                    Settings("easeofaccess-visualeffects"),
+                    "быстродействие performance cleartype",
+                    Page(Own::Effects),
                 ),
             ],
         },
@@ -730,20 +730,14 @@ pub fn sections() -> Vec<Section> {
                     Settings("regionformatting"),
                 ),
                 item(
-                    ("Региональные стандарты", "Region, classic window", "Regiune, fereastra clasică"),
+                    ("Форматы и часы городов", "Formats and city clocks", "Formate și ceasuri din orașe"),
                     (
-                        "Язык программ без Юникода",
-                        "Language for non-Unicode programs",
-                        "Limba programelor fără Unicode",
+                        "Дата, время, начало недели, второй часовой пояс",
+                        "Date, time, first weekday, second time zone",
+                        "Dată, oră, prima zi, al doilea fus orar",
                     ),
-                    "intl валюта",
-                    Applet("RegionAndLanguage", ""),
-                ),
-                item(
-                    ("Дополнительные часы", "Additional clocks", "Ceasuri suplimentare"),
-                    ("Время в других городах", "Time in other cities", "Ora din alte orașe"),
-                    "",
-                    Applet("DateAndTime", "1"),
+                    "региональные стандарты дополнительные часы region intl",
+                    Page(Own::Region),
                 ),
                 item(
                     ("Ввод", "Typing", "Tastare"),
@@ -812,10 +806,14 @@ pub fn sections() -> Vec<Section> {
                     Settings("easeofaccess-speechrecognition"),
                 ),
                 item(
-                    ("Центр специальных возможностей", "Ease of Access Center", "Centru accesibilitate"),
-                    ("Классическое окно", "The classic window", "Fereastra clasică"),
-                    "",
-                    Applet("EaseOfAccessCenter", ""),
+                    ("Залипание и фильтрация клавиш", "Sticky and filter keys", "Taste adezive și filtrare"),
+                    (
+                        "Чтобы пять раз Shift ничего не включал",
+                        "So that Shift five times turns nothing on",
+                        "Ca Shift de cinci ori să nu pornească nimic",
+                    ),
+                    "центр специальных возможностей ease of access sticky",
+                    Page(Own::Assist),
                 ),
             ],
         },
@@ -824,12 +822,18 @@ pub fn sections() -> Vec<Section> {
 
 /// Старые разделы без своего пункта: имя у Microsoft, ключ пункта, который их заменил, и заменяет ли он
 /// все их задачи в поиске.
-pub const REPLACED: [(&str, &str, bool); 18] = [
+pub const REPLACED: [(&str, &str, bool); 24] = [
     ("Mouse", "own:mouse", true),
     ("Keyboard", "own:keyboard", true),
     ("PowerOptions", "own:power", true),
     ("FolderOptions", "own:explorer", true),
     ("ProgramsAndFeatures", "own:programs", true),
+    ("NetworkAndSharingCenter", "own:network", false),
+    ("CredentialManager", "own:passwords", true),
+    ("Sound", "own:sounds", false),
+    ("DateAndTime", "ms-settings:dateandtime", false),
+    ("RegionAndLanguage", "own:region", true),
+    ("EaseOfAccessCenter", "own:assist", true),
     ("AutoPlay", "ms-settings:autoplay", true),
     ("DefaultPrograms", "ms-settings:defaultapps", true),
     ("DeviceManager", "run:mmc.exe devmgmt.msc", false),

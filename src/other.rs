@@ -5,8 +5,9 @@ use std::collections::HashMap;
 
 use crate::Computer;
 use crate::catalog::Target;
-use crate::pages::Knob;
+use crate::pages::{Knob, Own};
 use crate::programs::{Action, Picture, Program};
+use crate::things::*;
 
 pub fn language() -> String {
     std::env::var("CLAYPANEL_LANG").unwrap_or("ru".into())
@@ -45,6 +46,54 @@ impl Shell {
     pub fn set(&self, knob: Knob, value: i64) {
         println!("{knob:?} = {value}");
         VALUES.with_borrow_mut(|v| v.insert(knob, value));
+    }
+
+    pub fn read_things(&self, page: Own) {
+        PAGE.set(Some(page));
+    }
+
+    pub fn things(&self) -> Option<(Own, Vec<Thing>)> {
+        let page = PAGE.take()?;
+        let t = |name: &str, note: &str, state, on, acts: &[Act]| Thing {
+            id: name.into(),
+            name: name.into(),
+            note: note.into(),
+            state: crate::i18n::tr(state).into(),
+            on,
+            acts: acts.to_vec(),
+            ..Default::default()
+        };
+        let mut all = match page {
+            Own::Services => vec![
+                t("Windows Audio", "Управляет звуком программ Windows", RUNS, true, &[STOP, SET_MANUAL, SET_NEVER]),
+                t("Диспетчер печати", "Отправляет задания на принтер", RUNS, true, &[STOP, SET_MANUAL, SET_NEVER]),
+                t("Факс", "Отправка и приём факсов", STOPPED, false, &[START, SET_AUTO, SET_NEVER]),
+            ],
+            Own::Network => vec![
+                t("Беспроводная сеть", "Wi-Fi 7 Adapter", ("Подключено", "Connected", "Conectat"), true, &[LINK_OFF]),
+                t("Ethernet", "2.5GbE Controller", ("Нет связи", "Not connected", "Fără"), false, &[LINK_OFF]),
+            ],
+            _ => vec![t("git:https://example.com", "user", ("Программа", "Program", "Program"), false, &[FORGET])],
+        };
+        if page == Own::Network {
+            all[0].details = vec![
+                (("Адрес", "Address", "Adresă"), "192.168.1.20".into()),
+                (("Шлюз", "Gateway", "Gateway"), "192.168.1.1".into()),
+                (STARTS, String::new()),
+            ];
+        }
+        all.iter_mut().filter(|_| page == Own::Services).for_each(|t| {
+            t.details = vec![(STARTS, crate::i18n::tr(if t.on { AUTO } else { MANUAL }).into())];
+            t.state = if t.on { t.state.clone() } else { crate::i18n::tr(NEVER).into() };
+        });
+        if page == Own::Network {
+            all[1].acts = vec![LINK_ON];
+        }
+        Some((page, all))
+    }
+
+    pub fn act(&self, page: Own, id: String, key: &'static str) {
+        println!("{page:?} {id} {key}");
     }
 
     pub fn read_programs(&self, _: Vec<String>) {}
@@ -102,9 +151,14 @@ pub fn open(_: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn act(_: &str, _: &str, _: &str) -> Result<(), String> {
+    Ok(())
+}
+
 pub fn selftest(_: &str, _: bool) {}
 
 thread_local! {
+    static PAGE: std::cell::Cell<Option<Own>> = const { std::cell::Cell::new(None) };
     static VALUES: RefCell<HashMap<Knob, i64>> = RefCell::new(HashMap::new());
 }
 
@@ -124,6 +178,8 @@ pub fn get(knob: Knob) -> Option<i64> {
         Knob::Sleep(_) => 1500,
         Knob::PowerButton(_) => 3,
         Knob::LaunchTo => 2,
+        Knob::Animations | Knob::MinAnimate | Knob::Smoothing | Knob::ClearType | Knob::Thumbnails => 1,
+        Knob::ClockOn(false) | Knob::SoundScheme | Knob::DragFull => 1,
         Knob::Precision | Knob::Shadow | Knob::Inactive | Knob::Recent | Knob::Plan => 1,
         _ => 0,
     };
@@ -134,6 +190,13 @@ pub fn options(knob: Knob) -> Vec<(i64, String)> {
     let names: &[&str] = match knob {
         Knob::Plan => &["Экономия энергии", "Сбалансированная", "Высокая производительность"],
         Knob::Pointers => &["Windows по умолчанию", "Windows чёрная", "Windows инверсная", "Увеличенная"],
+        Knob::SoundScheme => &["Без звука", "Windows по умолчанию"],
+        Knob::DateFormat => &["31.12.2026", "31/12/2026", "2026-12-31", "12/31/2026"],
+        Knob::TimeFormat => &["09:05", "9:05", "9:05 AM"],
+        Knob::Decimal => &["3,14", "3.14"],
+        Knob::ClockZone(_) => {
+            &["(UTC-05:00) Нью-Йорк", "(UTC+00:00) Лондон", "(UTC+02:00) Кишинёв", "(UTC+09:00) Токио"]
+        }
         _ => &[],
     };
     names.iter().enumerate().map(|(i, n)| (i as i64, n.to_string())).collect()

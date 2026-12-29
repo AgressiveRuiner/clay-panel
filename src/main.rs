@@ -13,6 +13,7 @@ mod sys;
 #[cfg(not(windows))]
 #[path = "other.rs"]
 mod sys;
+mod things;
 mod ui;
 
 use eframe::egui;
@@ -59,6 +60,15 @@ fn main() {
         && flag == "--open"
     {
         if let Err(e) = sys::open(key) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let [flag, page, id, key] = args.as_slice()
+        && flag == "--act"
+    {
+        if let Err(e) = sys::act(page, id, key) {
             eprintln!("{e}");
             std::process::exit(1);
         }

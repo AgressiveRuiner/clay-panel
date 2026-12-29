@@ -1,6 +1,7 @@
 //! Свои страницы вместо старых окон Windows: что на них есть и какие значения бывают.
 //! Каждая настройка это число, читает и меняет её Windows.
 
+use crate::catalog::Target;
 use crate::i18n::Text;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10,11 +11,19 @@ pub enum Own {
     Power,
     Explorer,
     Programs,
+    Effects,
+    Sounds,
+    Region,
+    Assist,
+    Services,
+    Network,
+    Passwords,
 }
 
 /// Страницы с настройками.
 #[cfg(any(windows, test))]
-pub const ALL: [Own; 4] = [Own::Mouse, Own::Keyboard, Own::Power, Own::Explorer];
+pub const ALL: [Own; 8] =
+    [Own::Mouse, Own::Keyboard, Own::Power, Own::Explorer, Own::Effects, Own::Sounds, Own::Region, Own::Assist];
 
 impl Own {
     pub fn key(self) -> &'static str {
@@ -24,6 +33,27 @@ impl Own {
             Own::Power => "power",
             Own::Explorer => "explorer",
             Own::Programs => "programs",
+            Own::Effects => "effects",
+            Own::Sounds => "sounds",
+            Own::Region => "region",
+            Own::Assist => "assist",
+            Own::Services => "services",
+            Own::Network => "network",
+            Own::Passwords => "passwords",
+        }
+    }
+
+    /// Не настройки, а список: верхнее поле ищет в нём.
+    pub fn is_list(self) -> bool {
+        matches!(self, Own::Programs | Own::Services | Own::Network | Own::Passwords)
+    }
+
+    /// Чем открыть старое окно.
+    pub fn old_window(self) -> Target {
+        let name = self.classic().0;
+        match name.strip_prefix("run:").map(|r| r.split_once(' ').unwrap_or((r, ""))) {
+            Some((exe, args)) => Target::Run(exe, args),
+            None => Target::Applet(name, ""),
         }
     }
 
@@ -46,6 +76,37 @@ impl Own {
             Own::Explorer => (
                 "FolderOptions",
                 ("Остальные параметры папок", "The rest of the folder options", "Celelalte opțiuni pentru foldere"),
+            ),
+            Own::Effects => (
+                "run:SystemPropertiesPerformance.exe",
+                (
+                    "Файл подкачки и ещё несколько эффектов",
+                    "Paging file and a few more effects",
+                    "Fișierul de paginare",
+                ),
+            ),
+            Own::Sounds => ("Sound", ("Звук каждого события", "The sound of each event", "Sunetul fiecărui eveniment")),
+            Own::Region => (
+                "RegionAndLanguage",
+                (
+                    "Остальные форматы и язык системы",
+                    "Other formats and system language",
+                    "Alte formate și limba sistemului",
+                ),
+            ),
+            Own::Assist => {
+                ("EaseOfAccessCenter", ("Остальные возможности", "The rest of the options", "Celelalte opțiuni"))
+            }
+            Own::Services => (
+                "run:mmc.exe services.msc",
+                ("Зависимости и вход служб", "Dependencies and service logon", "Dependențe și conectarea serviciilor"),
+            ),
+            Own::Network => {
+                ("NetworkAndSharingCenter", ("Мастера и общий доступ", "Wizards and sharing", "Asistenți și partajare"))
+            }
+            Own::Passwords => (
+                "CredentialManager",
+                ("Посмотреть или добавить пароль", "View or add a password", "Vedeți sau adăugați o parolă"),
             ),
             Own::Programs => {
                 ("ProgramsAndFeatures", ("Прежний список программ", "The old program list", "Vechea listă"))
@@ -92,6 +153,39 @@ pub enum Knob {
     Recent,
     Frequent,
     Restore,
+    Animations,
+    MinAnimate,
+    TaskbarAnimate,
+    MenuAnimate,
+    TipAnimate,
+    ComboAnimate,
+    ListSmooth,
+    DragFull,
+    MenuShadow,
+    IconShadow,
+    GlassSelect,
+    Thumbnails,
+    Smoothing,
+    ClearType,
+    SoundScheme,
+    DateFormat,
+    TimeFormat,
+    FirstDay,
+    Metric,
+    Decimal,
+    /// Дополнительные часы: `true` у вторых.
+    ClockOn(bool),
+    ClockZone(bool),
+    Sticky,
+    StickyKey,
+    Filter,
+    FilterKey,
+    Beep,
+    BeepKey,
+    MouseKeys,
+    MouseKeysKey,
+    Underline,
+    ShowSounds,
 }
 
 pub enum Kind {
@@ -357,8 +451,24 @@ pub fn groups(page: Own, battery: bool) -> Vec<Group> {
             }
             all
         }
-        // Здесь список, а не настройки: programs_page.rs.
-        Own::Programs => Vec::new(),
+        // Здесь список, а не настройки: programs_page.rs и things_page.rs.
+        Own::Programs | Own::Services | Own::Network | Own::Passwords => Vec::new(),
+        Own::Effects => effects(),
+        Own::Sounds => vec![Group {
+            name: ("Звуковая схема", "Sound scheme", "Schemă de sunete"),
+            rows: vec![row(
+                Knob::SoundScheme,
+                NONE,
+                (
+                    "Звуки уведомлений, ошибок и других событий",
+                    "Sounds of notifications, errors and other events",
+                    "Sunetele notificărilor, erorilor și ale altor evenimente",
+                ),
+                List,
+            )],
+        }],
+        Own::Region => region(),
+        Own::Assist => assist(),
         Own::Explorer => vec![
             Group {
                 name: ("Файлы", "Files", "Fișiere"),
@@ -448,6 +558,220 @@ pub fn groups(page: Own, battery: bool) -> Vec<Group> {
             },
         ],
     }
+}
+
+fn effects() -> Vec<Group> {
+    let on = |knob, name| row(knob, name, NONE, Kind::Toggle);
+    vec![
+        Group {
+            name: ("Движение", "Motion", "Mișcare"),
+            rows: vec![
+                on(Knob::Animations, ("Анимация внутри окон", "Animation inside windows", "Animații în ferestre")),
+                on(
+                    Knob::MinAnimate,
+                    ("Плавно сворачивать окна", "Animate minimizing windows", "Animație la minimizarea ferestrelor"),
+                ),
+                on(
+                    Knob::TaskbarAnimate,
+                    ("Анимация панели задач", "Taskbar animation", "Animația barei de activități"),
+                ),
+                on(Knob::MenuAnimate, ("Плавные меню", "Animate menus", "Meniuri animate")),
+                on(Knob::TipAnimate, ("Плавные подсказки", "Animate tooltips", "Indicii animate")),
+                on(
+                    Knob::ComboAnimate,
+                    ("Плавные выпадающие списки", "Animate drop-down lists", "Liste derulante animate"),
+                ),
+                on(Knob::ListSmooth, ("Плавная прокрутка списков", "Smooth-scroll lists", "Derulare lină a listelor")),
+            ],
+        },
+        Group {
+            name: ("Вид", "Look", "Aspect"),
+            rows: vec![
+                row(
+                    Knob::DragFull,
+                    (
+                        "Содержимое окна при перетаскивании",
+                        "Window contents while dragging",
+                        "Conținutul ferestrei la tragere",
+                    ),
+                    ("Иначе видна только рамка", "Otherwise only a frame is shown", "Altfel se vede doar cadrul"),
+                    Kind::Toggle,
+                ),
+                on(Knob::MenuShadow, ("Тени под меню", "Shadows under menus", "Umbre sub meniuri")),
+                on(
+                    Knob::IconShadow,
+                    (
+                        "Тени у подписей на рабочем столе",
+                        "Shadows for desktop labels",
+                        "Umbre la etichetele de pe desktop",
+                    ),
+                ),
+                on(
+                    Knob::GlassSelect,
+                    ("Прозрачная рамка выделения", "Translucent selection box", "Selecție translucidă"),
+                ),
+                on(
+                    Knob::Thumbnails,
+                    ("Эскизы картинок вместо значков", "Thumbnails instead of icons", "Miniaturi în loc de pictograme"),
+                ),
+            ],
+        },
+        Group {
+            name: ("Шрифты", "Fonts", "Fonturi"),
+            rows: vec![
+                on(Knob::Smoothing, ("Сглаживать шрифты", "Smooth font edges", "Netezește fonturile")),
+                Row {
+                    when: Some(Knob::Smoothing),
+                    ..row(
+                        Knob::ClearType,
+                        ("ClearType", "ClearType", "ClearType"),
+                        (
+                            "Чётче на обычных мониторах",
+                            "Sharper on ordinary monitors",
+                            "Mai clar pe monitoare obișnuite",
+                        ),
+                        Kind::Toggle,
+                    )
+                },
+            ],
+        },
+    ]
+}
+
+fn region() -> Vec<Group> {
+    use Kind::{Choice, List, Toggle};
+    let clock = |second: bool, name: Text| {
+        let zone = row(Knob::ClockZone(second), ("Часовой пояс", "Time zone", "Fus orar"), NONE, List);
+        [row(Knob::ClockOn(second), name, NONE, Toggle), Row { when: Some(Knob::ClockOn(second)), ..zone }]
+    };
+    let mut clocks = Vec::new();
+    clocks.extend(clock(false, ("Вторые часы", "Second clock", "Al doilea ceas")));
+    clocks.extend(clock(true, ("Третьи часы", "Third clock", "Al treilea ceas")));
+    vec![
+        Group {
+            name: ("Форматы", "Formats", "Formate"),
+            rows: vec![
+                row(Knob::DateFormat, ("Дата", "Date", "Dată"), NONE, List),
+                row(Knob::TimeFormat, ("Время", "Time", "Oră"), NONE, List),
+                row(
+                    Knob::FirstDay,
+                    ("Неделя начинается", "The week starts on", "Săptămâna începe"),
+                    NONE,
+                    Choice(vec![
+                        (0, ("С понедельника", "Monday", "Luni")),
+                        (5, ("С субботы", "Saturday", "Sâmbătă")),
+                        (6, ("С воскресенья", "Sunday", "Duminică")),
+                    ]),
+                ),
+                row(
+                    Knob::Metric,
+                    ("Система мер", "Measurement", "Sistem de măsură"),
+                    NONE,
+                    Choice(vec![(0, ("Метрическая", "Metric", "Metric")), (1, ("Американская", "U.S.", "S.U.A."))]),
+                ),
+                row(Knob::Decimal, ("Дробная часть", "Decimal symbol", "Separator zecimal"), NONE, List),
+            ],
+        },
+        Group {
+            name: ("Часы других городов", "Clocks of other cities", "Ceasuri din alte orașe"), rows: clocks
+        },
+    ]
+}
+
+fn assist() -> Vec<Group> {
+    let hot = |knob, hint| {
+        let name = ("Включать клавишами", "Turn on from the keyboard", "Pornire de la tastatură");
+        row(knob, name, hint, Kind::Toggle)
+    };
+    vec![
+        Group {
+            name: ("Залипание клавиш", "Sticky Keys", "Taste adezive"),
+            rows: vec![
+                row(
+                    Knob::Sticky,
+                    ("Залипание", "Sticky Keys", "Taste adezive"),
+                    (
+                        "Сочетания нажимаются по одной клавише",
+                        "Press shortcuts one key at a time",
+                        "Combinațiile se apasă pe rând",
+                    ),
+                    Kind::Toggle,
+                ),
+                hot(Knob::StickyKey, ("Пять раз Shift", "Shift five times", "Shift de cinci ori")),
+            ],
+        },
+        Group {
+            name: ("Фильтрация ввода", "Filter Keys", "Filtrare taste"),
+            rows: vec![
+                row(
+                    Knob::Filter,
+                    ("Фильтрация", "Filter Keys", "Filtrare taste"),
+                    (
+                        "Пропускает случайные и повторные нажатия",
+                        "Ignores brief and repeated presses",
+                        "Ignoră apăsările scurte și repetate",
+                    ),
+                    Kind::Toggle,
+                ),
+                hot(
+                    Knob::FilterKey,
+                    ("Правый Shift на 8 секунд", "Right Shift for 8 seconds", "Shift dreapta 8 secunde"),
+                ),
+            ],
+        },
+        Group {
+            name: ("Озвучивание переключателей", "Toggle Keys", "Taste comutatoare"),
+            rows: vec![
+                row(
+                    Knob::Beep,
+                    ("Сигнал", "Sound", "Semnal"),
+                    (
+                        "При нажатии Caps Lock, Num Lock и Scroll Lock",
+                        "On Caps Lock, Num Lock and Scroll Lock",
+                        "La Caps Lock, Num Lock și Scroll Lock",
+                    ),
+                    Kind::Toggle,
+                ),
+                hot(Knob::BeepKey, ("Num Lock на 5 секунд", "Num Lock for 5 seconds", "Num Lock 5 secunde")),
+            ],
+        },
+        Group {
+            name: ("Указатель с клавиатуры", "Mouse Keys", "Indicator din tastatură"),
+            rows: vec![
+                row(
+                    Knob::MouseKeys,
+                    (
+                        "Двигать указатель цифрами справа",
+                        "Move the pointer with the number pad",
+                        "Mută indicatorul cu tastatura numerică",
+                    ),
+                    NONE,
+                    Kind::Toggle,
+                ),
+                hot(
+                    Knob::MouseKeysKey,
+                    ("Левые Alt, Shift и Num Lock", "Left Alt, Shift and Num Lock", "Alt stânga, Shift și Num Lock"),
+                ),
+            ],
+        },
+        Group {
+            name: ("Подсказки", "Hints", "Indicii"),
+            rows: vec![
+                row(
+                    Knob::Underline,
+                    ("Подчёркивать буквы быстрого доступа", "Underline access keys", "Subliniază tastele de acces"),
+                    ("В меню старых программ", "In menus of older programs", "În meniurile programelor vechi"),
+                    Kind::Toggle,
+                ),
+                row(
+                    Knob::ShowSounds,
+                    ("Показывать текст вместо звуков", "Show text instead of sounds", "Arată text în loc de sunete"),
+                    ("Если программа это умеет", "If the program supports it", "Dacă programul permite"),
+                    Kind::Toggle,
+                ),
+            ],
+        },
+    ]
 }
 
 /// Подпись значения, которого нет среди готовых вариантов.

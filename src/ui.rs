@@ -2,6 +2,8 @@
 
 #[path = "programs_page.rs"]
 mod programs_page;
+#[path = "things_page.rs"]
+mod things_page;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -106,6 +108,7 @@ pub struct Window {
     shell: Shell,
     own: Option<OwnPage>,
     programs: programs_page::Programs,
+    things: things_page::Things,
     /// Все пункты: из каталога, потом найденные в Windows.
     rows: Vec<Row>,
     entries: Vec<Entry>,
@@ -202,6 +205,7 @@ impl Window {
             shell,
             own: None,
             programs: Default::default(),
+            things: Default::default(),
             rows: Vec::new(),
             entries: Vec::new(),
             sections: Vec::new(),
@@ -284,7 +288,8 @@ impl Window {
             self.query.clear();
             self.results.clear();
             self.own = Some(OwnPage::new(page, title));
-            self.read_programs();
+            self.things = Default::default();
+            self.read_list();
         } else {
             self.shell.open(&to);
         }
@@ -292,15 +297,32 @@ impl Window {
         recent::save(&self.recent);
     }
 
-    fn read_programs(&self) {
-        if self.on_programs() {
-            self.shell.read_programs(self.programs.known());
+    fn read_list(&self) {
+        match self.list_page() {
+            Some(Own::Programs) => self.shell.read_programs(self.programs.known()),
+            Some(page) => self.shell.read_things(page),
+            None => {}
         }
     }
 
-    /// Открыт список программ: верхнее поле ищет в нём.
-    fn on_programs(&self) -> bool {
-        self.own.as_ref().is_some_and(|o| o.page == Own::Programs)
+    /// Открыт список: верхнее поле ищет в нём.
+    fn list_page(&self) -> Option<Own> {
+        self.own.as_ref().map(|o| o.page).filter(|p| p.is_list())
+    }
+
+    fn take_list(&mut self, ctx: &egui::Context) {
+        let Some(page) = self.list_page() else { return };
+        if page == Own::Programs {
+            let (all, pictures) = self.shell.programs();
+            if all.is_some() {
+                self.programs.all = all;
+            }
+            self.programs.add_icons(ctx, pictures);
+        } else if let Some((from, all)) = self.shell.things()
+            && from == page
+        {
+            self.things.all = Some(all);
+        }
     }
 
     fn go(&mut self, page: Option<usize>) {
@@ -354,10 +376,10 @@ impl Window {
 
     fn search_box(&mut self, ui: &mut Ui) {
         let id = Id::unique(SEARCH);
-        let programs = self.on_programs();
-        // На странице программ поле ищет среди них, запрос хранит сама страница.
+        let list = self.list_page();
+        // На странице со списком поле ищет в нём, запрос хранит сама страница.
         let mut query = match &mut self.own {
-            Some(own) if programs => std::mem::take(&mut own.text),
+            Some(own) if list.is_some() => std::mem::take(&mut own.text),
             _ => std::mem::take(&mut self.query),
         };
         let focused = ui.memory(|m| m.has_focus(id));
@@ -392,10 +414,10 @@ impl Window {
         ui.painter().circle_stroke(lens, 5.5, Stroke::new(1.7, DIM));
         ui.painter().line_segment([lens + vec2(4.0, 4.0), lens + vec2(8.0, 8.0)], Stroke::new(1.7, DIM));
         let inner = Rect::from_min_max(pos2(rect.left() + 42.0, rect.top()), rect.max - vec2(14.0, 0.0));
-        let hint = tr(if programs {
-            ("Найти программу", "Find a program", "Căutați un program")
-        } else {
-            ("Найти настройку", "Find a setting", "Căutați o setare")
+        let hint = tr(match list {
+            Some(Own::Programs) => ("Найти программу", "Find a program", "Căutați un program"),
+            Some(_) => ("Найти в списке", "Find in the list", "Căutați în listă"),
+            None => ("Найти настройку", "Find a setting", "Căutați o setare"),
         });
         let edit = egui::TextEdit::singleline(&mut query)
             .id(id)
@@ -407,7 +429,7 @@ impl Window {
         let response = ui.put(inner, edit);
         changed |= response.changed();
         match &mut self.own {
-            Some(own) if programs => own.text = query,
+            Some(own) if list.is_some() => own.text = query,
             _ => {
                 self.query = query;
                 if changed {
@@ -429,7 +451,7 @@ impl Window {
             if !self.query.is_empty() {
                 self.query.clear();
                 self.results.clear();
-            } else if self.on_programs() && self.own.as_ref().is_some_and(|o| !o.text.is_empty()) {
+            } else if self.list_page().is_some() && self.own.as_ref().is_some_and(|o| !o.text.is_empty()) {
                 self.own.iter_mut().for_each(|o| o.text.clear());
             } else if self.own.take().is_none() {
                 self.page = None;
@@ -616,6 +638,22 @@ fn segments(ui: &mut Ui, current: Option<i64>, items: &[(i64, String)]) -> Optio
     picked
 }
 
+fn drop_down(ui: &mut Ui, knob: Knob, value: Option<i64>, items: &[(i64, String)]) -> Option<i64> {
+    let mut picked = None;
+    let current = items.iter().find(|i| Some(i.0) == value).map(|i| i.1.as_str());
+    let shown = current.unwrap_or(tr(("Выберите", "Choose", "Alegeți")));
+    ui.spacing_mut().button_padding = vec2(14.0, 7.0);
+    let width = ui.available_width().min(460.0);
+    egui::ComboBox::from_id_salt(knob).width(width).height(320.0).truncate().selected_text(shown).show_ui(ui, |ui| {
+        for (id, name) in items {
+            if ui.selectable_label(Some(*id) == value, name).clicked() && Some(*id) != value {
+                picked = Some(*id);
+            }
+        }
+    });
+    picked
+}
+
 fn toggle(ui: &mut Ui, on: Option<bool>, title: &str) -> Option<bool> {
     let sense = if on.is_some() { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(vec2(40.0, 24.0), sense);
@@ -709,6 +747,12 @@ impl Window {
         {
             self.shell.program(program, action);
         }
+        if own.page.is_list()
+            && own.page != Own::Programs
+            && let Some((id, key)) = self.things.show(ui, &own.text)
+        {
+            self.shell.act(own.page, id, key);
+        }
         for group in pages::groups(own.page, own.battery) {
             // Чего нет в этой Windows, того не показываем.
             let rows: Vec<pages::Row> = group
@@ -748,7 +792,7 @@ impl Window {
                     }
                 });
         }
-        let (classic, rest) = own.page.classic();
+        let (_, rest) = own.page.classic();
         let mut open_old = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding = vec2(14.0, 7.0);
@@ -768,7 +812,7 @@ impl Window {
             self.shell.set(knob, value);
         }
         if open_old {
-            self.shell.open(&Target::Applet(classic, ""));
+            self.shell.open(&own.page.old_window());
         }
         if back {
             self.own = None;
@@ -843,7 +887,13 @@ impl OwnPage {
                     ui.vertical(label);
                 }
                 let empty = Vec::new();
-                segments(ui, value, self.options.get(&knob).unwrap_or(&empty))
+                let options = self.options.get(&knob).unwrap_or(&empty);
+                // Часовых поясов полторы сотни, для кнопок это много.
+                if matches!(knob, Knob::ClockZone(_)) {
+                    drop_down(ui, knob, value, options)
+                } else {
+                    segments(ui, value, options)
+                }
             }
         };
         picked.map(|v| (knob, v))
@@ -871,20 +921,14 @@ impl OwnPage {
 impl eframe::App for Window {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.take_found();
-        if self.on_programs() {
-            let (all, pictures) = self.shell.programs();
-            if all.is_some() {
-                self.programs.all = all;
-            }
-            self.programs.add_icons(ui.ctx(), pictures);
-        }
+        self.take_list(ui.ctx());
         if self.shell.changed() || ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true))))
         {
             // Настройку могли поменять и в другом окне.
             if let Some(own) = &mut self.own {
                 own.reread();
             }
-            self.read_programs();
+            self.read_list();
         }
         // Числа внизу обновляются, только пока окно впереди.
         if ui.input(|i| i.focused) {
@@ -893,7 +937,7 @@ impl eframe::App for Window {
                 self.computer = sys::computer();
                 self.updated = Instant::now();
                 // Удалитель закончил работу сам по себе, список должен это заметить.
-                self.read_programs();
+                self.read_list();
             }
             ui.ctx().request_repaint_after(period);
         }
