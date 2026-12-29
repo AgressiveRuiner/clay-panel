@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.95"
 description = "Control Panel for Windows 11 in a dark clay look"
 license = "MIT"
+repository = "https://github.com/AgressiveRuiner/clay-panel"
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }

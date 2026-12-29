@@ -7,7 +7,7 @@ on:
   pull_request:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   windows:
@@ -57,3 +57,11 @@ jobs:
           name: claypanel-windows-x64
           path: target/release/claypanel.exe
           if-no-files-found: error
+      - name: Выложить выпуск
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Compress-Archive target/release/claypanel.exe, install.cmd, install.ps1, LICENSE, assets/OFL.txt claypanel.zip
+          gh release create $env:GITHUB_REF_NAME claypanel.zip target/release/claypanel.exe --title "ClayPanel $env:GITHUB_REF_NAME" --generate-notes

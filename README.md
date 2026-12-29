@@ -17,7 +17,7 @@
 
 ## Запуск
 
-Запустите `claypanel.exe`. `install.cmd` добавит ярлык в меню «Пуск», `install.cmd -Remove` уберёт его. Стандартную панель программа не меняет.
+Скачайте `claypanel.zip` из [выпусков](https://github.com/AgressiveRuiner/clay-panel/releases/latest), распакуйте и запустите `claypanel.exe`. `install.cmd` добавит ярлык в меню «Пуск», `install.cmd -Remove` уберёт его. Стандартную панель программа не меняет.
 
 Клавиши: стрелки и Enter выбирают найденное, Esc очищает поиск и возвращает на главную.
 

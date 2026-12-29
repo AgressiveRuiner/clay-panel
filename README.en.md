@@ -17,7 +17,7 @@ Mouse, keyboard, power and File Explorer options are set right in the program: c
 
 ## Running
 
-Start `claypanel.exe`. `install.cmd` adds a Start menu shortcut, `install.cmd -Remove` removes it. The standard panel is left alone.
+Download `claypanel.zip` from the [releases](https://github.com/AgressiveRuiner/clay-panel/releases/latest), unpack it and start `claypanel.exe`. `install.cmd` adds a Start menu shortcut, `install.cmd -Remove` removes it. The standard panel is left alone.
 
 Keys: arrows and Enter pick a result, Esc clears the search and goes home.
 

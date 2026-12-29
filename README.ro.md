@@ -17,7 +17,7 @@ Mouse-ul, tastatura, alimentarea și opțiunile Explorer se reglează direct în
 
 ## Pornire
 
-Porniți `claypanel.exe`. `install.cmd` adaugă o scurtătură în meniul Start, `install.cmd -Remove` o elimină. Panoul standard rămâne neschimbat.
+Descărcați `claypanel.zip` din [versiuni](https://github.com/AgressiveRuiner/clay-panel/releases/latest), dezarhivați și porniți `claypanel.exe`. `install.cmd` adaugă o scurtătură în meniul Start, `install.cmd -Remove` o elimină. Panoul standard rămâne neschimbat.
 
 Taste: săgețile și Enter aleg un rezultat, Esc golește căutarea și revine la pagina principală.
 
