@@ -1,5 +1,8 @@
 //! Windows: запуск пунктов, чтение панели управления из оболочки, сведения о компьютере.
 
+#[path = "knobs.rs"]
+mod knobs;
+
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -19,6 +22,9 @@ use windows::core::{GUID, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use crate::catalog::{self, Target};
 use crate::i18n::tr;
+use crate::pages::{self, Kind, Knob};
+pub use knobs::{battery, get, options};
+
 use crate::{Computer, Found, Native, TITLE};
 
 /// Все значки классической панели.
@@ -76,12 +82,19 @@ pub fn window_ready() {
 }
 
 fn read(root: HKEY, key: &str, value: &str) -> Option<String> {
+    read_as(root, key, value, RRF_RT_REG_SZ)
+}
+
+/// Как записано, без подстановки %SystemRoot%.
+fn read_expandable(root: HKEY, key: &str, value: &str) -> Option<String> {
+    read_as(root, key, value, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND)
+}
+
+fn read_as(root: HKEY, key: &str, value: &str, kind: REG_ROUTINE_FLAGS) -> Option<String> {
     let mut data = [0u16; 512];
     let mut size = size_of_val(&data) as u32;
     let (key, value) = (HSTRING::from(key), HSTRING::from(value));
-    let done = unsafe {
-        RegGetValueW(root, &key, &value, RRF_RT_REG_SZ, None, Some(data.as_mut_ptr().cast()), Some(&mut size))
-    };
+    let done = unsafe { RegGetValueW(root, &key, &value, kind, None, Some(data.as_mut_ptr().cast()), Some(&mut size)) };
     done.is_ok().then(|| {
         let end = data.iter().position(|c| *c == 0).unwrap_or(data.len());
         String::from_utf16_lossy(&data[..end])
@@ -121,6 +134,11 @@ fn system_file(exe: &str) -> PathBuf {
 /// Что и с чем запустить.
 fn command(target: &Target) -> (HSTRING, HSTRING) {
     match target {
+        // Свою страницу показывает окно, сюда она не доходит.
+        Target::Own(page) => {
+            (system_file("control.exe").as_os_str().into(), format!("/name Microsoft.{}", page.classic().0).into())
+        }
+        Target::Link(link) => ((*link).into(), HSTRING::new()),
         Target::Settings(page) => (format!("ms-settings:{page}").into(), HSTRING::new()),
         Target::Applet(name, page) => {
             let page = if page.is_empty() { String::new() } else { format!(" /page {page}") };
@@ -205,21 +223,48 @@ fn windows_file(path: &str) -> bool {
 }
 
 fn found() -> Found {
-    let extra =
-        list(ALL_ITEMS).into_iter().filter(|n| microsoft_name(&n.path).is_none() && !windows_file(&n.path)).collect();
-    Found { extra, tasks: list(ALL_TASKS) }
+    let all = list(ALL_ITEMS);
+    let names = all.iter().filter_map(|n| Some((microsoft_name(&n.path)?, n.name.clone()))).collect();
+    let extra = all
+        .into_iter()
+        .filter(|n| {
+            let own = n.group.starts_with("Microsoft.") || microsoft_name(&n.path).is_some();
+            !own && !windows_file(&n.path)
+        })
+        // Здесь это техническое имя вроде «Lenovo.System Update», людям оно ни к чему.
+        .map(|n| Native { group: String::new(), ..n })
+        .collect();
+    Found { extra, names, tasks: list(ALL_TASKS) }
 }
 
 #[derive(Default)]
 struct Shared {
     found: Option<Found>,
     error: Option<(String, Instant)>,
+    /// Windows закончила менять настройку.
+    changed: bool,
 }
 
 /// Оболочка живёт в своём потоке: чтение задач занимает заметное время, а запуск может ждать ответа Windows.
 pub struct Shell {
     shared: Arc<Mutex<Shared>>,
-    send: Sender<Target>,
+    send: Sender<Job>,
+}
+
+enum Job {
+    Open(Target),
+    Set(Knob, i64),
+}
+
+fn finish(state: &Mutex<Shared>, result: windows::core::Result<()>, text: crate::i18n::Text) {
+    let mut state = lock(state);
+    state.changed = true;
+    state.error = match result {
+        Ok(()) => None,
+        // Человек сам отказался в запросе прав.
+        Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => None,
+        Err(e) => Some((format!("{}: {}", tr(text), e.message().trim()), Instant::now())),
+    };
 }
 
 fn apartment() {
@@ -230,7 +275,7 @@ fn apartment() {
 
 impl Shell {
     pub fn start(changed: impl Fn() + Send + 'static) -> Self {
-        let (send, targets): (Sender<Target>, Receiver<Target>) = channel();
+        let (send, jobs): (Sender<Job>, Receiver<Job>) = channel();
         let shared = Arc::new(Mutex::new(Shared::default()));
         let changed = Arc::new(Mutex::new(changed));
         let (state, wake) = (shared.clone(), changed.clone());
@@ -243,18 +288,25 @@ impl Shell {
         let state = shared.clone();
         std::thread::spawn(move || {
             apartment();
-            for target in targets {
-                let error = match execute(&target, SW_SHOWNORMAL) {
-                    Ok(()) => None,
-                    // Человек сам отказался в запросе прав.
-                    Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => None,
-                    Err(e) => {
-                        let text = tr(("Не открылось", "Did not open", "Nu s-a deschis"));
-                        Some((format!("{text}: {}", e.message().trim()), Instant::now()))
+            for job in jobs {
+                let (state, changed) = (state.clone(), changed.clone());
+                match job {
+                    // Каждое окно открывает свой поток: зависшие «Параметры» не держат остальные пункты.
+                    Job::Open(target) => {
+                        std::thread::spawn(move || {
+                            apartment();
+                            let result = execute(&target, SW_SHOWNORMAL);
+                            finish(&state, result, ("Не открылось", "Did not open", "Nu s-a deschis"));
+                            lock(&changed)();
+                        });
                     }
-                };
-                lock(&state).error = error;
-                lock(&changed)();
+                    // Перемены идут по порядку.
+                    Job::Set(knob, value) => {
+                        let result = knobs::set(knob, value);
+                        finish(&state, result, ("Не изменилось", "Did not change", "Nu s-a schimbat"));
+                        lock(&changed)();
+                    }
+                }
             }
         });
         Self { shared, send }
@@ -265,7 +317,16 @@ impl Shell {
     }
 
     pub fn open(&self, target: &Target) {
-        let _ = self.send.send(target.clone());
+        let _ = self.send.send(Job::Open(target.clone()));
+    }
+
+    /// Рассылка о перемене ждёт ответа всех окон, поэтому не в потоке нашего окна.
+    pub fn set(&self, knob: Knob, value: i64) {
+        let _ = self.send.send(Job::Set(knob, value));
+    }
+
+    pub fn changed(&self) -> bool {
+        std::mem::take(&mut lock(&self.shared).changed)
     }
 
     pub fn error(&self) -> Option<String> {
@@ -322,7 +383,16 @@ pub fn report(path: &str) {
         list.iter().map(|n| serde_json::json!({"name": n.name, "group": n.group, "path": n.path})).collect()
     };
     let computer = computer();
+    let all_knobs = pages::ALL.into_iter().flat_map(|p| pages::groups(p, battery())).flat_map(|g| g.rows);
+    let values: Vec<_> = all_knobs
+        .map(|r| {
+            let options: Vec<String> = options(r.knob).into_iter().map(|o| o.1).collect();
+            serde_json::json!({"knob": format!("{:?}", r.knob), "value": get(r.knob), "options": options})
+        })
+        .collect();
     let value = serde_json::json!({
+        "knobs": values,
+        "names": found.names,
         "missing": missing,
         "registered": names,
         "extra": native(&found.extra),
@@ -343,4 +413,40 @@ pub fn open(key: &str) -> Result<(), String> {
     };
     let target = target.ok_or_else(|| format!("нет пункта {key}"))?;
     execute(&target, SW_SHOWMINNOACTIVE).map_err(|e| e.message())
+}
+
+/// Меняет каждую настройку своих страниц, читает обратно и возвращает прежнюю.
+/// Схему питания, указатели, кнопки мыши и Проводник не трогает без `--all`: их перемена заметна.
+pub fn selftest(path: &str, all: bool) {
+    apartment();
+    let mut lines = Vec::new();
+    for page in pages::ALL {
+        for row in pages::groups(page, battery()).into_iter().flat_map(|g| g.rows) {
+            let visible = page == pages::Own::Explorer || matches!(row.knob, Knob::Plan | Knob::Pointers | Knob::Swap);
+            let Some(before) = get(row.knob) else {
+                lines.push(format!("{:?}: не читается", row.knob));
+                continue;
+            };
+            if visible && !all {
+                lines.push(format!("{:?}: {before}, не менял", row.knob));
+                continue;
+            }
+            let choices: Vec<i64> = match row.kind {
+                Kind::Toggle => vec![0, 1],
+                Kind::Slider(a, b, ..) => vec![a, b],
+                Kind::Choice(items) => items.into_iter().map(|i| i.0).collect(),
+                Kind::List => options(row.knob).into_iter().map(|o| o.0).collect(),
+            };
+            let Some(other) = choices.into_iter().find(|v| *v != before) else {
+                lines.push(format!("{:?}: {before}, выбора нет", row.knob));
+                continue;
+            };
+            let changed = knobs::set(row.knob, other).map(|()| get(row.knob));
+            let back = knobs::set(row.knob, before).map(|()| get(row.knob));
+            let ok = matches!(&changed, Ok(Some(v)) if *v == other) && matches!(&back, Ok(Some(v)) if *v == before);
+            let word = if ok { "верно" } else { "ОШИБКА" };
+            lines.push(format!("{:?}: {word}, было {before}, ставил {other}: {changed:?}, вернул: {back:?}", row.knob));
+        }
+    }
+    let _ = std::fs::write(path, lines.join("\n"));
 }

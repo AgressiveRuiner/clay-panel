@@ -3,6 +3,7 @@
 mod catalog;
 mod i18n;
 mod icons;
+mod pages;
 mod recent;
 mod search;
 #[cfg(windows)]
@@ -37,6 +38,8 @@ pub struct Native {
 pub struct Found {
     /// Панели других программ: драйверы звука, видеокарты и подобное.
     pub extra: Vec<Native>,
+    /// Разделы самой Windows: каноническое имя и имя на языке системы.
+    pub names: Vec<(String, String)>,
     /// Все задачи панели управления, только для поиска.
     pub tasks: Vec<Native>,
 }
@@ -59,6 +62,11 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    match args.as_slice() {
+        [flag, path] if flag == "--selftest" => return sys::selftest(path, false),
+        [flag, path, all] if flag == "--selftest" && all == "--all" => return sys::selftest(path, true),
+        _ => {}
     }
     if sys::already_running() {
         return;

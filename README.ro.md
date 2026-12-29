@@ -6,12 +6,14 @@ Un panou de control întunecat pentru Windows 11. Un singur exe în Rust, fără
 
 ![Acasă](docs/home.png)
 
+![](docs/mouse.png)
+
 - Cele opt secțiuni cunoscute și toate elementele panoului standard
 - Căutare în elemente și în sarcinile Windows. Începeți pur și simplu să tastați
 - Panourile altor programe apar într-o secțiune separată
 - Elemente recente, spațiu pe disc și memorie
 
-Setările le schimbă Windows: programul îi deschide paginile. Dacă există o pagină în Setări, se deschide aceea, altfel fereastra clasică. Scutul marchează elementele care cer drepturi de administrator.
+Mouse-ul, tastatura, alimentarea și opțiunile Explorer se reglează direct în program: modificările se aplică imediat și pot fi anulate. Pentru rest se deschide pagina din Setări sau, dacă nu există, fereastra clasică; aceste elemente sunt listate separat. Scutul marchează elementele care cer drepturi de administrator.
 
 ## Pornire
 

@@ -4,9 +4,14 @@
 //! Классическое окно открывается там, где замены нет.
 
 use crate::i18n::Text;
+use crate::pages::Own;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
+    /// Своя страница внутри программы.
+    Own(Own),
+    /// Ссылка другого приложения Windows.
+    Link(&'static str),
     /// Страница «Параметров»: `ms-settings:` без приставки.
     Settings(&'static str),
     /// Классический раздел по каноническому имени без «Microsoft.» и его страница.
@@ -21,11 +26,18 @@ impl Target {
     /// Постоянное имя пункта для списка недавних.
     pub fn key(&self) -> String {
         match self {
+            Target::Own(page) => format!("own:{}", page.key()),
+            Target::Link(link) => (*link).into(),
             Target::Settings(page) => format!("ms-settings:{page}"),
             Target::Applet(name, page) => format!("applet:{name}/{page}"),
             Target::Run(exe, args) => format!("run:{exe} {args}"),
             Target::Shell(path) => format!("shell:{path}"),
         }
+    }
+
+    /// Старое светлое окно: его рисует сама Windows, тёмным оно не бывает.
+    pub fn classic(&self) -> bool {
+        matches!(self, Target::Applet(..) | Target::Run(..) | Target::Shell(_))
     }
 }
 
@@ -69,18 +81,12 @@ fn admin(name: Text, hint: Text, keys: &'static str, to: Target) -> Item {
 }
 
 pub fn sections() -> Vec<Section> {
-    use Target::{Applet, Run, Settings};
+    use Target::{Applet, Link, Own as Page, Run, Settings};
     vec![
         Section {
             icon: Icon::Shield,
             name: ("Система и безопасность", "System and security", "Sistem și securitate"),
             items: vec![
-                item(
-                    ("Состояние компьютера", "Computer status", "Starea computerului"),
-                    ("Безопасность и обслуживание", "Security and Maintenance", "Securitate și întreținere"),
-                    "проверка проблемы центр action center",
-                    Applet("ActionCenter", ""),
-                ),
                 item(
                     ("Центр обновления Windows", "Windows Update", "Windows Update"),
                     ("Обновления и их история", "Updates and their history", "Actualizări și istoricul lor"),
@@ -91,7 +97,7 @@ pub fn sections() -> Vec<Section> {
                     ("Электропитание", "Power options", "Opțiuni de alimentare"),
                     ("Схемы питания, кнопки, сон", "Power plans, buttons, sleep", "Planuri, butoane, repaus"),
                     "производительность гибернация батарея план power plan powercfg",
-                    Applet("PowerOptions", ""),
+                    Page(Own::Power),
                 ),
                 item(
                     ("О компьютере", "About this PC", "Despre computer"),
@@ -123,7 +129,7 @@ pub fn sections() -> Vec<Section> {
                     ("Брандмауэр", "Firewall", "Paravan de protecție"),
                     ("Что пускать в сеть", "What may use the network", "Ce poate folosi rețeaua"),
                     "firewall фаервол порты",
-                    Applet("WindowsFirewall", ""),
+                    Link("windowsdefender://network"),
                 ),
                 admin(
                     ("Правила брандмауэра", "Firewall rules", "Reguli de paravan"),
@@ -210,6 +216,26 @@ pub fn sections() -> Vec<Section> {
                     Settings("troubleshoot"),
                 ),
                 item(
+                    ("Безопасность и обслуживание", "Security and Maintenance", "Securitate și întreținere"),
+                    (
+                        "Сообщения о проблемах, монитор надёжности",
+                        "Problem reports, reliability monitor",
+                        "Rapoarte de probleme, monitor de fiabilitate",
+                    ),
+                    "состояние компьютера проверка центр action center",
+                    Applet("ActionCenter", ""),
+                ),
+                item(
+                    ("Брандмауэр, старое окно", "Firewall, classic window", "Paravan, fereastra clasică"),
+                    (
+                        "Включение по сетям и список программ",
+                        "Per-network switches and the app list",
+                        "Comutare pe rețele și lista de programe",
+                    ),
+                    "firewall",
+                    Applet("WindowsFirewall", ""),
+                ),
+                item(
                     ("Инструменты Windows", "Windows Tools", "Instrumente Windows"),
                     ("Папка с администрированием", "The administrative tools folder", "Dosarul de administrare"),
                     "администрирование administrative tools",
@@ -265,7 +291,13 @@ pub fn sections() -> Vec<Section> {
                     ("Сетевые подключения", "Network connections", "Conexiuni de rețea"),
                     ("Все адаптеры", "All adapters", "Toate adaptoarele"),
                     "ncpa.cpl адаптер ethernet wi-fi dns ip",
-                    Run("control.exe", "ncpa.cpl"),
+                    Settings("network-advancedsettings"),
+                ),
+                item(
+                    ("Wi-Fi", "Wi-Fi", "Wi-Fi"),
+                    ("Беспроводные сети", "Wireless networks", "Rețele fără fir"),
+                    "вай-фай вайфай беспроводная",
+                    Settings("network-wifi"),
                 ),
                 item(
                     ("Центр управления сетями", "Network and Sharing Center", "Centru rețea și partajare"),
@@ -282,12 +314,6 @@ pub fn sections() -> Vec<Section> {
                     ),
                     "sharing обнаружение smb",
                     Applet("NetworkAndSharingCenter", "Advanced"),
-                ),
-                item(
-                    ("Wi-Fi", "Wi-Fi", "Wi-Fi"),
-                    ("Беспроводные сети", "Wireless networks", "Rețele fără fir"),
-                    "вай-фай вайфай беспроводная",
-                    Settings("network-wifi"),
                 ),
                 item(
                     ("VPN", "VPN", "VPN"),
@@ -345,7 +371,7 @@ pub fn sections() -> Vec<Section> {
                         "Dispozitive, niveluri, scheme de sunete",
                     ),
                     "динамики микрофон наушники mmsys audio громкость",
-                    Applet("Sound", ""),
+                    Settings("sound"),
                 ),
                 item(
                     ("Bluetooth и устройства", "Bluetooth and devices", "Bluetooth și dispozitive"),
@@ -368,6 +394,16 @@ pub fn sections() -> Vec<Section> {
                     Settings("printers"),
                 ),
                 item(
+                    ("Мышь", "Mouse", "Mouse"),
+                    (
+                        "Кнопки, указатели, скорость, колесо",
+                        "Buttons, pointers, speed, wheel",
+                        "Butoane, indicatori, viteză, rotiță",
+                    ),
+                    "курсор ускорение main.cpl",
+                    Page(Own::Mouse),
+                ),
+                item(
                     ("Микшер громкости", "Volume mixer", "Mixer de volum"),
                     ("Громкость каждой программы", "Volume of each program", "Volumul fiecărui program"),
                     "звук",
@@ -380,20 +416,20 @@ pub fn sections() -> Vec<Section> {
                     Run("mmc.exe", "devmgmt.msc"),
                 ),
                 item(
+                    ("Звуковые схемы", "Sound schemes", "Scheme de sunete"),
+                    (
+                        "Системные звуки и редкие параметры",
+                        "System sounds and rare options",
+                        "Sunete de sistem și opțiuni rare",
+                    ),
+                    "звук mmsys",
+                    Applet("Sound", ""),
+                ),
+                item(
                     ("Устройства и принтеры", "Devices and printers", "Dispozitive și imprimante"),
                     ("Классическое окно", "The classic window", "Fereastra clasică"),
                     "",
                     Applet("DevicesAndPrinters", ""),
-                ),
-                item(
-                    ("Мышь", "Mouse", "Mouse"),
-                    (
-                        "Кнопки, указатели, скорость, колесо",
-                        "Buttons, pointers, speed, wheel",
-                        "Butoane, indicatori, viteză, rotiță",
-                    ),
-                    "курсор ускорение main.cpl",
-                    Applet("Mouse", ""),
                 ),
                 item(
                     ("Клавиатура", "Keyboard", "Tastatură"),
@@ -403,7 +439,7 @@ pub fn sections() -> Vec<Section> {
                         "Repetarea tastelor și clipirea cursorului",
                     ),
                     "",
-                    Applet("Keyboard", ""),
+                    Page(Own::Keyboard),
                 ),
                 item(
                     ("Экран", "Display", "Ecran"),
@@ -451,7 +487,7 @@ pub fn sections() -> Vec<Section> {
                     ("Перо и сенсорный ввод", "Pen and touch", "Stilou și atingere"),
                     ("Жесты и нажатия", "Gestures and taps", "Gesturi și atingeri"),
                     "планшет",
-                    Applet("PenAndTouch", ""),
+                    Settings("pen"),
                 ),
                 item(
                     ("Планшетный ПК", "Tablet PC settings", "Setări Tablet PC"),
@@ -473,9 +509,9 @@ pub fn sections() -> Vec<Section> {
             items: vec![
                 item(
                     ("Удаление программы", "Uninstall a program", "Dezinstalarea unui program"),
-                    ("Программы и компоненты", "Programs and Features", "Programe și caracteristici"),
+                    ("Все установленные приложения", "All installed apps", "Toate aplicațiile instalate"),
                     "удалить appwiz изменить восстановить",
-                    Applet("ProgramsAndFeatures", ""),
+                    Settings("appsfeatures"),
                 ),
                 item(
                     ("Автозагрузка", "Startup apps", "Aplicații la pornire"),
@@ -494,14 +530,10 @@ pub fn sections() -> Vec<Section> {
                     Settings("defaultapps"),
                 ),
                 item(
-                    ("Установленные приложения", "Installed apps", "Aplicații instalate"),
-                    (
-                        "Вместе с приложениями из Магазина",
-                        "Including apps from the Store",
-                        "Inclusiv aplicațiile din Magazin",
-                    ),
-                    "удалить приложения store",
-                    Settings("appsfeatures"),
+                    ("Программы и компоненты", "Programs and Features", "Programe și caracteristici"),
+                    ("Прежний список программ", "The old program list", "Vechea listă de programe"),
+                    "удалить appwiz изменить восстановить",
+                    Applet("ProgramsAndFeatures", ""),
                 ),
                 admin(
                     ("Компоненты Windows", "Windows features", "Caracteristici Windows"),
@@ -527,7 +559,7 @@ pub fn sections() -> Vec<Section> {
                     ("Установленные обновления", "Installed updates", "Actualizări instalate"),
                     ("Удалить обновление", "Remove an update", "Eliminați o actualizare"),
                     "kb",
-                    Applet("ProgramsAndFeatures", "::{D450A8A1-9568-45C7-9C0E-B4F9FB4537BD}"),
+                    Settings("windowsupdate-history"),
                 ),
                 item(
                     ("Для разработчиков", "For developers", "Pentru dezvoltatori"),
@@ -542,22 +574,20 @@ pub fn sections() -> Vec<Section> {
             name: ("Учётные записи", "User accounts", "Conturi de utilizator"),
             items: vec![
                 item(
-                    ("Тип учётной записи", "Account type", "Tipul contului"),
-                    ("Администратор или обычный", "Administrator or standard", "Administrator sau standard"),
-                    "изменение права администратор",
-                    Applet("UserAccounts", ""),
+                    ("Другие пользователи", "Other users", "Alți utilizatori"),
+                    (
+                        "Добавить человека, сменить тип записи",
+                        "Add a person, change the account type",
+                        "Adăugați o persoană, schimbați tipul contului",
+                    ),
+                    "изменение права администратор тип учетной записи семья family",
+                    Settings("otherusers"),
                 ),
                 item(
                     ("Варианты входа", "Sign-in options", "Opțiuni de conectare"),
                     ("Пароль, ПИН-код, лицо, палец", "Password, PIN, face, fingerprint", "Parolă, PIN, față, amprentă"),
                     "windows hello пароль",
                     Settings("signinoptions"),
-                ),
-                item(
-                    ("Сохранённые пароли", "Saved passwords", "Parole salvate"),
-                    ("Диспетчер учётных данных", "Credential Manager", "Manager acreditări"),
-                    "credential учетные данные",
-                    Applet("CredentialManager", ""),
                 ),
                 item(
                     ("Ваши данные", "Your info", "Informațiile dvs."),
@@ -570,16 +600,26 @@ pub fn sections() -> Vec<Section> {
                     Settings("yourinfo"),
                 ),
                 item(
-                    ("Другие пользователи", "Other users", "Alți utilizatori"),
-                    ("Добавить или убрать человека", "Add or remove a person", "Adăugați sau eliminați o persoană"),
-                    "семья family",
-                    Settings("otherusers"),
+                    ("Сохранённые пароли", "Saved passwords", "Parole salvate"),
+                    ("Диспетчер учётных данных", "Credential Manager", "Manager acreditări"),
+                    "credential учетные данные",
+                    Applet("CredentialManager", ""),
                 ),
                 item(
                     ("Почта и учётные записи", "Email and accounts", "E-mail și conturi"),
                     ("Для приложений Windows", "For Windows apps", "Pentru aplicațiile Windows"),
                     "",
                     Settings("emailandaccounts"),
+                ),
+                item(
+                    ("Учётные записи, старое окно", "User accounts, classic window", "Conturi, fereastra clasică"),
+                    (
+                        "Имя, рисунок и тип записи",
+                        "Account name, picture and type",
+                        "Numele, imaginea și tipul contului",
+                    ),
+                    "",
+                    Applet("UserAccounts", ""),
                 ),
                 admin(
                     ("Контроль учётных записей", "User Account Control", "Controlul contului de utilizator"),
@@ -653,7 +693,7 @@ pub fn sections() -> Vec<Section> {
                         "Fișiere ascunse, extensii, clicuri",
                     ),
                     "папок folder options",
-                    Applet("FolderOptions", ""),
+                    Page(Own::Explorer),
                 ),
                 item(
                     ("Визуальные эффекты", "Visual effects", "Efecte vizuale"),
@@ -687,6 +727,16 @@ pub fn sections() -> Vec<Section> {
                     ("Форматы даты и чисел", "Date and number formats", "Formate de dată și numere"),
                     ("Региональные стандарты", "Region", "Regiune"),
                     "регион валюта intl",
+                    Settings("regionformatting"),
+                ),
+                item(
+                    ("Региональные стандарты", "Region, classic window", "Regiune, fereastra clasică"),
+                    (
+                        "Язык программ без Юникода",
+                        "Language for non-Unicode programs",
+                        "Limba programelor fără Unicode",
+                    ),
+                    "intl валюта",
                     Applet("RegionAndLanguage", ""),
                 ),
                 item(
@@ -772,20 +822,26 @@ pub fn sections() -> Vec<Section> {
     ]
 }
 
-/// Разделы стандартной панели, у которых нет отдельного пункта: их заменяет страница «Параметров» или инструмент.
-#[cfg(test)]
-pub const REPLACED: [(&str, &str); 11] = [
-    ("DeviceManager", "devmgmt.msc"),
-    ("AutoPlay", "autoplay"),
-    ("DefaultPrograms", "defaultapps"),
-    ("Display", "display"),
-    ("Fonts", "fonts"),
-    ("Personalization", "themes"),
-    ("Recovery", "recovery"),
-    ("System", "about"),
-    ("SpeechRecognition", "easeofaccess-speechrecognition"),
-    ("Taskbar", "taskbar"),
-    ("Troubleshooting", "troubleshoot"),
+/// Старые разделы без своего пункта: имя у Microsoft, ключ пункта, который их заменил, и заменяет ли он
+/// все их задачи в поиске.
+pub const REPLACED: [(&str, &str, bool); 17] = [
+    ("Mouse", "own:mouse", true),
+    ("Keyboard", "own:keyboard", true),
+    ("PowerOptions", "own:power", true),
+    ("FolderOptions", "own:explorer", true),
+    ("AutoPlay", "ms-settings:autoplay", true),
+    ("DefaultPrograms", "ms-settings:defaultapps", true),
+    ("DeviceManager", "run:mmc.exe devmgmt.msc", false),
+    ("Display", "ms-settings:display", false),
+    ("Fonts", "ms-settings:fonts", true),
+    ("Personalization", "ms-settings:themes", true),
+    ("PenAndTouch", "ms-settings:pen", true),
+    ("Recovery", "ms-settings:recovery", false),
+    ("System", "ms-settings:about", false),
+    ("SpeechRecognition", "ms-settings:easeofaccess-speechrecognition", true),
+    ("Taskbar", "ms-settings:taskbar", true),
+    ("Troubleshooting", "ms-settings:troubleshoot", false),
+    ("DevicesAndPrinters", "ms-settings:printers", false),
 ];
 
 #[cfg(test)]
@@ -839,9 +895,7 @@ mod tests {
         let all: Vec<Target> = sections().into_iter().flat_map(|s| s.items).map(|i| i.to).collect();
         for name in CLASSIC {
             let direct = all.iter().any(|t| matches!(t, Target::Applet(n, _) if *n == name));
-            let replaced = REPLACED.iter().any(|(old, new)| {
-                *old == name && all.iter().any(|t| matches!(t, Target::Settings(p) | Target::Run(_, p) if p == new))
-            });
+            let replaced = REPLACED.iter().any(|(old, new, _)| *old == name && all.iter().any(|t| t.key() == *new));
             assert!(direct || replaced, "нет пункта {name}");
         }
     }
@@ -851,6 +905,7 @@ mod tests {
         let mut seen = HashSet::new();
         for s in sections() {
             assert!(s.items.len() >= 3, "{}: на главной три ссылки", s.name.0);
+            assert!(s.items.iter().take(3).all(|i| !i.to.classic()), "{}: на главной старое окно", s.name.0);
             for i in s.items {
                 assert!(seen.insert(i.to.key()), "повтор {}", i.to.key());
                 for t in [i.name.0, i.name.1, i.name.2, i.hint.0, i.hint.1, i.hint.2] {

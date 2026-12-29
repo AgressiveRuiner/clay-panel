@@ -33,11 +33,17 @@ jobs:
           $p = Start-Process target\release\claypanel.exe -ArgumentList --report,report.json -PassThru -Wait
           if ($p.ExitCode) { throw "код $($p.ExitCode)" }
           if ((Get-Content report.json -Raw | ConvertFrom-Json).tasks.Count -lt 50) { throw 'Windows не отдала список задач' }
+      - name: Записать и вернуть каждую настройку
+        shell: pwsh
+        run: |
+          Start-Process target\release\claypanel.exe -ArgumentList '--selftest', 'selftest.txt', '--all' -Wait
+          Get-Content selftest.txt
+          if (Select-String -Path selftest.txt -Pattern 'ОШИБКА' -Quiet) { throw 'настройка не записалась' }
       - name: Открыть пункты каждого вида
         shell: pwsh
         run: |
           $task = (Get-Content report.json -Raw | ConvertFrom-Json).tasks[0].path
-          foreach ($key in 'applet:Mouse/', 'applet:Sound/', 'ms-settings:about', 'run:cttune.exe ', "shell:$task") {
+          foreach ($key in 'applet:DateAndTime/1', 'applet:Sound/', 'ms-settings:about', 'run:cttune.exe ', "shell:$task") {
             $p = Start-Process target\release\claypanel.exe -ArgumentList '--open', "`"$key`"" -PassThru -Wait
             Start-Sleep 3
             "$key -> $($p.ExitCode)"

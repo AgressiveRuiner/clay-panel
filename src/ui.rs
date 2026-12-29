@@ -1,5 +1,6 @@
 //! Окно: боковая панель, карточки разделов и поиск. Цвета темы «Глина».
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -9,6 +10,7 @@ use eframe::egui::{
 
 use crate::catalog::{self, Icon, Target};
 use crate::i18n::{Text, tr};
+use crate::pages::{self, Kind, Knob, Own};
 use crate::search::{self, Entry};
 use crate::sys::Shell;
 use crate::{Computer, icons, recent, sys};
@@ -31,6 +33,8 @@ const SHOWN: usize = 60;
 
 const HOME: Text = ("Главная", "Home", "Acasă");
 const EXTRA: Text = ("Другие панели", "Other panels", "Alte panouri");
+const OLD: Text = ("старое окно", "classic window", "fereastră clasică");
+const OLD_LIST: Text = ("Старые окна Windows", "Classic Windows dialogs", "Ferestre clasice Windows");
 const ADMIN: Text = ("Откроется с правами администратора", "Opens as administrator", "Se deschide ca administrator");
 
 #[derive(Clone)]
@@ -47,8 +51,57 @@ struct Section {
     rows: Vec<usize>,
 }
 
+/// Открытая своя страница.
+struct OwnPage {
+    page: Own,
+    title: String,
+    battery: bool,
+    values: HashMap<Knob, Option<i64>>,
+    options: HashMap<Knob, Vec<(i64, String)>>,
+    /// Что меняли и что было до этого. Возвращаем с конца: сроки сна относятся к той схеме питания,
+    /// которая действовала в ту минуту.
+    journal: Vec<(Knob, i64)>,
+    /// Ползунок под пальцем: Windows узнает значение, когда его отпустят.
+    draft: Option<(Knob, i64)>,
+    /// Квадрат для двойного щелчка: когда щёлкнули и сменился ли цвет.
+    click: Option<Instant>,
+    lit: bool,
+    text: String,
+}
+
+impl OwnPage {
+    fn new(page: Own, title: String) -> Self {
+        let mut new = Self {
+            page,
+            title,
+            battery: sys::battery(),
+            values: HashMap::new(),
+            options: HashMap::new(),
+            journal: Vec::new(),
+            draft: None,
+            click: None,
+            lit: false,
+            text: String::new(),
+        };
+        for row in pages::groups(page, new.battery).into_iter().flat_map(|g| g.rows) {
+            if matches!(row.kind, Kind::List) {
+                new.options.insert(row.knob, sys::options(row.knob));
+            }
+            new.values.insert(row.knob, sys::get(row.knob));
+        }
+        new
+    }
+
+    fn reread(&mut self) {
+        for (knob, value) in &mut self.values {
+            *value = sys::get(*knob);
+        }
+    }
+}
+
 pub struct Window {
     shell: Shell,
+    own: Option<OwnPage>,
     /// Все пункты: из каталога, потом найденные в Windows.
     rows: Vec<Row>,
     entries: Vec<Entry>,
@@ -143,6 +196,7 @@ impl Window {
     pub fn new(shell: Shell) -> Self {
         let mut window = Self {
             shell,
+            own: None,
             rows: Vec::new(),
             entries: Vec::new(),
             sections: Vec::new(),
@@ -180,10 +234,26 @@ impl Window {
     /// Windows дочитала свои пункты: чужие панели получают раздел, задачи попадают в поиск.
     fn take_found(&mut self) {
         let Some(found) = self.shell.found() else { return };
+        // Раздел на языке системы и пункт, который его заменил.
+        let replaced: Vec<(String, usize)> = found
+            .names
+            .iter()
+            .filter_map(|(canonical, name)| {
+                let (_, key, _) = catalog::REPLACED.iter().find(|r| r.0 == canonical && r.2)?;
+                Some((name.clone(), self.rows.iter().position(|r| r.to.key() == *key)?))
+            })
+            .collect();
         let mut extra = Vec::new();
         for (native, is_extra) in
             found.extra.into_iter().map(|n| (n, true)).chain(found.tasks.into_iter().map(|n| (n, false)))
         {
+            // Задача ведёт в старое окно, у которого есть замена: её слова находят замену.
+            if let Some((_, index)) = replaced.iter().find(|r| r.0 == native.group) {
+                let rest = &mut self.entries[*index].rest;
+                rest.push(' ');
+                rest.push_str(&search::fold(&native.name));
+                continue;
+            }
             let name = search::fold(&native.name);
             if self.entries.iter().any(|e| e.name == name) {
                 continue;
@@ -202,13 +272,23 @@ impl Window {
 
     fn open(&mut self, index: usize) {
         let to = self.rows[index].to.clone();
-        self.shell.open(&to);
+        if let Target::Own(page) = to {
+            let title = self.rows[index].name.clone();
+            // Раздел в боковой панели остаётся выбранным: видно, где находится страница.
+            self.page = self.sections.iter().position(|s| s.rows.contains(&index));
+            self.query.clear();
+            self.results.clear();
+            self.own = Some(OwnPage::new(page, title));
+        } else {
+            self.shell.open(&to);
+        }
         recent::add(&mut self.recent, to.key());
         recent::save(&self.recent);
     }
 
     fn go(&mut self, page: Option<usize>) {
         self.page = page;
+        self.own = None;
         self.query.clear();
         self.results.clear();
     }
@@ -311,7 +391,12 @@ impl Window {
         });
         if escape {
             // Сначала очистить поиск, потом вернуться на главную.
-            if self.query.is_empty() { self.page = None } else { self.go(self.page) }
+            if !self.query.is_empty() {
+                self.query.clear();
+                self.results.clear();
+            } else if self.own.take().is_none() {
+                self.page = None;
+            }
         }
         if !active || self.results.is_empty() {
             return;
@@ -336,7 +421,7 @@ impl Window {
             ui.painter().rect_filled(rect, CornerRadius::same(10), HOVER);
         }
         focus_ring(ui, &response, rect, 10);
-        let width = rect.width() - 76.0;
+        let width = rect.width() - if row.to.classic() { 176.0 } else { 76.0 };
         let y = if row.hint.is_empty() { rect.center().y } else { rect.top() + 19.0 };
         line(ui, pos2(rect.left() + 14.0, y), &row.name, 14.5, TEXT, width);
         line(ui, pos2(rect.left() + 14.0, rect.top() + 38.0), &row.hint, 12.5, DIM, width);
@@ -344,6 +429,10 @@ impl Window {
         let arrow = Stroke::new(1.6, if hot { ACCENT } else { DIM });
         ui.painter().line_segment([end + vec2(-2.5, -4.5), end + vec2(2.0, 0.0)], arrow);
         ui.painter().line_segment([end + vec2(2.0, 0.0), end + vec2(-2.5, 4.5)], arrow);
+        if row.to.classic() {
+            let place = end - vec2(if row.admin { 44.0 } else { 18.0 }, 0.0);
+            ui.painter().text(place, egui::Align2::RIGHT_CENTER, tr(OLD), FontId::proportional(12.0), DIM);
+        }
         if row.admin {
             icons::admin(ui.painter(), Rect::from_center_size(end - vec2(26.0, 0.0), Vec2::splat(16.0)), DIM);
             return response.on_hover_text(tr(ADMIN));
@@ -472,9 +561,281 @@ impl Window {
     }
 }
 
+/// Ряд кнопок, выбрана одна.
+fn segments(ui: &mut Ui, current: Option<i64>, items: &[(i64, String)]) -> Option<i64> {
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        ui.spacing_mut().button_padding = vec2(14.0, 7.0);
+        for (value, name) in items {
+            let on = current == Some(*value);
+            let (fill, ink) = if on { (ACCENT, BG) } else { (HOVER, TEXT) };
+            let button = egui::Button::new(RichText::new(name).color(ink)).fill(fill);
+            if ui.add_enabled(current.is_some(), button).clicked() && !on {
+                picked = Some(*value);
+            }
+        }
+    });
+    picked
+}
+
+fn toggle(ui: &mut Ui, on: Option<bool>, title: &str) -> Option<bool> {
+    let sense = if on.is_some() { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(vec2(40.0, 24.0), sense);
+    let value = on.unwrap_or(false);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, on.is_some(), value, title));
+    let t = ui.ctx().animate_bool(response.id, value);
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(12), LINE.lerp_to_gamma(ACCENT, t));
+    if response.has_focus() {
+        p.rect_stroke(rect.expand(2.0), CornerRadius::same(14), Stroke::new(1.5, TEXT), StrokeKind::Outside);
+    }
+    let ink = if on.is_some() { TEXT } else { DIM };
+    p.circle_filled(pos2(rect.left() + 12.0 + 16.0 * t, rect.center().y), 9.0, ink);
+    response.clicked().then_some(!value)
+}
+
+/// Ползунок с подписями по краям. Второе значение: палец отпущен, можно применять.
+fn slider(ui: &mut Ui, knob: Knob, value: Option<i64>, (from, to): (i64, i64), title: &str) -> Option<(i64, bool)> {
+    let width = ui.available_width().min(460.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
+    let sense = if value.is_some() { Sense::click_and_drag() } else { Sense::hover() };
+    let response = ui.interact(rect, Id::unique(("slider", knob)), sense);
+    let shown = value.unwrap_or(from);
+    let span = (rect.left() + 9.0, rect.right() - 9.0);
+    let mut new = shown;
+    if let Some(at) = response.interact_pointer_pos() {
+        let part = ((at.x - span.0) / (span.1 - span.0)).clamp(0.0, 1.0);
+        new = from + ((to - from) as f32 * part).round() as i64;
+    }
+    let mut key = false;
+    if response.has_focus() {
+        ui.memory_mut(|m| {
+            let filter = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
+            m.set_focus_lock_filter(response.id, filter);
+        });
+        let steps = ui.input(|i| {
+            let n = |k| i.num_presses(k) as i64;
+            n(Key::ArrowRight) + n(Key::ArrowUp) - n(Key::ArrowLeft) - n(Key::ArrowDown)
+        });
+        // Двадцать шагов на весь ход, но не меньше единицы.
+        let step = ((to - from).abs() / 20).max(1) * (to - from).signum();
+        new = (new + steps * step).clamp(from.min(to), from.max(to));
+        key = steps != 0;
+    }
+    response.widget_info(|| egui::WidgetInfo::slider(value.is_some(), new as f64, title));
+    let part = ((new - from) as f32 / (to - from) as f32).clamp(0.0, 1.0);
+    let (x, y) = (span.0 + (span.1 - span.0) * part, rect.center().y);
+    let bar = |a: f32, b: f32| Rect::from_min_max(pos2(a, y - 3.0), pos2(b, y + 3.0));
+    let p = ui.painter();
+    p.rect_filled(bar(rect.left(), rect.right()), CornerRadius::same(3), LINE);
+    if value.is_some() {
+        p.rect_filled(bar(rect.left(), x), CornerRadius::same(3), ACCENT);
+        p.circle_filled(pos2(x, y), if response.hovered() || response.has_focus() { 9.0 } else { 8.0 }, TEXT);
+    }
+    let done = response.drag_stopped() || response.clicked() || key;
+    (done || new != shown).then_some((new, done))
+}
+
+impl Window {
+    /// Страница вместо старого окна. Каждая перемена действует сразу.
+    fn own_page(&mut self, ui: &mut Ui) {
+        let Some(own) = &mut self.own else { return };
+        let mut apply: Vec<(Knob, i64)> = Vec::new();
+        let mut undo = Vec::new();
+        let mut back = false;
+        ui.horizontal(|ui| {
+            let (rect, response) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+            name_for_reader(&response, tr(("Назад", "Back", "Înapoi")));
+            if response.hovered() {
+                ui.painter().rect_filled(rect, CornerRadius::same(10), HOVER);
+            }
+            focus_ring(ui, &response, rect, 10);
+            let c = rect.center();
+            let pen = Stroke::new(1.8, TEXT);
+            ui.painter().line_segment([c + vec2(2.5, -5.5), c + vec2(-3.0, 0.0)], pen);
+            ui.painter().line_segment([c + vec2(-3.0, 0.0), c + vec2(2.5, 5.5)], pen);
+            back = response.clicked();
+            ui.label(RichText::new(&own.title).size(20.0));
+            if !own.journal.is_empty() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().button_padding = vec2(14.0, 7.0);
+                    let name = tr(("Вернуть как было", "Undo changes", "Anulează modificările"));
+                    if ui.button(RichText::new(name).size(13.0)).clicked() {
+                        undo = std::mem::take(&mut own.journal);
+                    }
+                });
+            }
+        });
+        for group in pages::groups(own.page, own.battery) {
+            // Чего нет в этой Windows, того не показываем.
+            let rows: Vec<pages::Row> = group
+                .rows
+                .into_iter()
+                .filter(|r| own.values.get(&r.knob).is_some_and(|v| v.is_some()))
+                .filter(|r| r.when.is_none_or(|w| own.values.get(&w) == Some(&Some(1))))
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            egui::Frame::new()
+                .fill(CARD)
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::symmetric(20, 16))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(tr(group.name)).size(16.0));
+                    for row in rows {
+                        ui.add_space(4.0);
+                        apply.extend(own.row(ui, &row));
+                    }
+                    if own.page == Own::Keyboard && group.name.1 == "Key repeat" {
+                        ui.add_space(4.0);
+                        let hint = tr(("Подержите клавишу здесь", "Hold a key here", "Țineți apăsată o tastă aici"));
+                        let frame = egui::Frame::new()
+                            .fill(FIELD)
+                            .stroke(Stroke::new(1.0, FIELD_LINE))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(Margin::symmetric(14, 9));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut own.text)
+                                .frame(frame)
+                                .hint_text(RichText::new(hint).color(DIM))
+                                .desired_width(432.0),
+                        );
+                    }
+                });
+        }
+        let (classic, rest) = own.page.classic();
+        let mut open_old = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().button_padding = vec2(14.0, 7.0);
+            open_old = ui.button(tr(("Старое окно", "Classic window", "Fereastra clasică"))).clicked();
+            ui.label(RichText::new(tr(rest)).size(13.0).color(DIM));
+        });
+        for (knob, value) in apply {
+            if let Some(Some(old)) = own.values.get(&knob) {
+                own.journal.push((knob, *old));
+            }
+            // Показываем сразу, а что вышло на самом деле, прочитаем после ответа Windows.
+            own.values.insert(knob, Some(value));
+            self.shell.set(knob, value);
+        }
+        for (knob, value) in undo.into_iter().rev() {
+            own.values.insert(knob, Some(value));
+            self.shell.set(knob, value);
+        }
+        if open_old {
+            self.shell.open(&Target::Applet(classic, ""));
+        }
+        if back {
+            self.own = None;
+        }
+    }
+}
+
+impl OwnPage {
+    fn row(&mut self, ui: &mut Ui, row: &pages::Row) -> Option<(Knob, i64)> {
+        let knob = row.knob;
+        let value = self.values.get(&knob).copied().flatten();
+        let (name, hint) = (tr(row.name), tr(row.hint));
+        let label = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            if !name.is_empty() {
+                ui.label(name);
+            }
+            if !hint.is_empty() {
+                ui.label(RichText::new(hint).size(12.5).color(DIM));
+            }
+        };
+        let picked = match &row.kind {
+            Kind::Toggle => {
+                ui.horizontal(|ui| {
+                    let picked = toggle(ui, value.map(|v| v != 0), name);
+                    ui.vertical(|ui| {
+                        // Одна строка стоит вровень с серединой переключателя.
+                        if hint.is_empty() {
+                            ui.add_space(3.0);
+                        }
+                        label(ui);
+                    });
+                    picked.map(i64::from)
+                })
+                .inner
+            }
+            Kind::Slider(from, to, left, right) => {
+                let mut picked = None;
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width((ui.available_width() - 70.0).min(460.0));
+                        label(ui);
+                        let draft = self.draft.filter(|d| d.0 == knob).map(|d| d.1);
+                        if let Some((new, done)) = slider(ui, knob, draft.or(value), (*from, *to), name) {
+                            self.draft = (!done).then_some((knob, new));
+                            picked = (done && Some(new) != value).then_some(new);
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(tr(*left)).size(12.5).color(DIM));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(RichText::new(tr(*right)).size(12.5).color(DIM));
+                            });
+                        });
+                    });
+                    if knob == Knob::DoubleClick {
+                        self.double_click_test(ui, value.unwrap_or(500));
+                    }
+                });
+                picked
+            }
+            Kind::Choice(items) => {
+                ui.vertical(label);
+                let mut items: Vec<(i64, String)> = items.iter().map(|(v, t)| (*v, tr(*t).to_string())).collect();
+                if let Some(v) = value.filter(|v| !items.iter().any(|i| i.0 == *v)) {
+                    items.push((v, pages::other_value(knob, v)));
+                    items.sort_by_key(|i| i.0);
+                }
+                segments(ui, value, &items)
+            }
+            Kind::List => {
+                if !name.is_empty() {
+                    ui.vertical(label);
+                }
+                let empty = Vec::new();
+                segments(ui, value, self.options.get(&knob).unwrap_or(&empty))
+            }
+        };
+        picked.map(|v| (knob, v))
+    }
+
+    fn double_click_test(&mut self, ui: &mut Ui, limit: i64) {
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::click());
+        name_for_reader(&response, tr(("Проверка двойного щелчка", "Double-click test", "Test dublu clic")));
+        // Считаем нажатия сами: у egui свой, постоянный предел.
+        let pressed = response.contains_pointer() && ui.input(|i| i.pointer.primary_pressed());
+        if pressed {
+            let quick = self.click.is_some_and(|t| t.elapsed() <= Duration::from_millis(limit as u64));
+            if quick {
+                self.lit = !self.lit;
+            }
+            self.click = (!quick).then(Instant::now);
+        }
+        ui.painter().rect_filled(rect, CornerRadius::same(12), if self.lit { ACCENT } else { BG });
+        let ink = if self.lit { BG } else { DIM };
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "×2", FontId::proportional(17.0), ink);
+        focus_ring(ui, &response, rect, 12);
+    }
+}
+
 impl eframe::App for Window {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.take_found();
+        if self.shell.changed() || ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true))))
+        {
+            // Настройку могли поменять и в другом окне.
+            if let Some(own) = &mut self.own {
+                own.reread();
+            }
+        }
         // Числа внизу обновляются, только пока окно впереди.
         if ui.input(|i| i.focused) {
             let period = Duration::from_secs(5);
@@ -508,16 +869,26 @@ impl eframe::App for Window {
                         });
                 }
             });
-            let place = (self.page, self.query.is_empty());
+            let place = (self.page, self.own.is_some(), self.query.is_empty());
             egui::ScrollArea::vertical().id_salt(place).auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_max_width(width);
                 if !self.query.trim().is_empty() {
                     self.results(ui);
+                } else if self.own.is_some() {
+                    self.own_page(ui);
                 } else if let Some(page) = self.page {
                     ui.add_space(2.0);
                     ui.label(RichText::new(self.sections[page].name).size(20.0));
-                    let rows = self.sections[page].rows.clone();
-                    self.list(ui, &rows, None);
+                    let (old, new): (Vec<usize>, Vec<usize>) =
+                        self.sections[page].rows.iter().partition(|i| self.rows[**i].to.classic());
+                    if !new.is_empty() {
+                        self.list(ui, &new, None);
+                    }
+                    if !old.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(tr(OLD_LIST)).size(15.0).color(DIM));
+                        self.list(ui, &old, None);
+                    }
                 } else {
                     self.home(ui);
                 }
