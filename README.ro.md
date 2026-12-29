@@ -1,0 +1,28 @@
+# ClayPanel
+
+[Русский](README.md) · [English](README.en.md) · **Română**
+
+Un panou de control întunecat pentru Windows 11. Un singur exe în Rust, fără instalare și fără drepturi de administrator.
+
+![Acasă](docs/home.png)
+
+- Cele opt secțiuni cunoscute și toate elementele panoului standard
+- Căutare în elemente și în sarcinile Windows. Începeți pur și simplu să tastați
+- Panourile altor programe apar într-o secțiune separată
+- Elemente recente, spațiu pe disc și memorie
+
+Setările le schimbă Windows: programul îi deschide paginile. Dacă există o pagină în Setări, se deschide aceea, altfel fereastra clasică. Scutul marchează elementele care cer drepturi de administrator.
+
+## Pornire
+
+Porniți `claypanel.exe`. `install.cmd` adaugă o scurtătură în meniul Start, `install.cmd -Remove` o elimină. Panoul standard rămâne neschimbat.
+
+Taste: săgețile și Enter aleg un rezultat, Esc golește căutarea și revine la pagina principală.
+
+`claypanel.exe --report fișier.json` scrie ce elemente există în acest Windows. Doar citire.
+
+## Compilare
+
+`cargo build --release`
+
+Licență MIT. Fontul Onest: SIL Open Font License, `assets/OFL.txt`. Proiectul nu are legătură cu Microsoft.

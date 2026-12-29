@@ -1,0 +1,334 @@
+//! Windows: запуск пунктов, чтение панели управления из оболочки, сведения о компьютере.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::*;
+use windows::Win32::Globalization::GetUserDefaultUILanguage;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{GUID, HSTRING, Interface, PCWSTR, PWSTR, w};
+
+use crate::catalog::{self, Target};
+use crate::i18n::tr;
+use crate::{Computer, Found, Native, TITLE};
+
+/// Все значки классической панели.
+const ALL_ITEMS: PCWSTR = w!("shell:::{21EC2020-3AEA-1069-A2DD-08002B30309D}");
+/// Все задачи панели одним списком.
+const ALL_TASKS: PCWSTR = w!("shell:::{ED7BA470-8E54-465E-825C-99712043E01C}");
+const NAMESPACE: PCWSTR = w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ControlPanel\\NameSpace");
+const APPLICATION_NAME: PROPERTYKEY =
+    PROPERTYKEY { fmtid: GUID::from_u128(0xf29f85e0_4ff9_1068_ab91_08002b27b3d9), pid: 18 };
+
+pub fn language() -> String {
+    // Младшие 10 бит обозначают язык.
+    match unsafe { GetUserDefaultUILanguage() } & 0x3FF {
+        0x19 => "ru",
+        0x18 => "ro",
+        _ => "en",
+    }
+    .into()
+}
+
+fn find_window() -> Option<HWND> {
+    // Класс winit: у окна Проводника с панелью управления тот же заголовок.
+    unsafe { FindWindowW(w!("Window Class"), &HSTRING::from(tr(TITLE))) }.ok()
+}
+
+/// Вторая копия показывает окно первой.
+pub fn already_running() -> bool {
+    unsafe {
+        // Описатель живёт до конца процесса.
+        let _mutex = CreateMutexW(None, false, w!("Local\\ClayPanel"));
+        if GetLastError() != ERROR_ALREADY_EXISTS {
+            return false;
+        }
+        if let Some(hwnd) = find_window() {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(hwnd);
+        }
+        true
+    }
+}
+
+/// Красит заголовок под окно.
+pub fn window_ready() {
+    let Some(hwnd) = find_window() else { return };
+    let set = |attribute, value: u32| unsafe {
+        let _ = DwmSetWindowAttribute(hwnd, attribute, (&raw const value).cast(), 4);
+    };
+    set(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
+    // COLORREF: 0x00BBGGRR, здесь серые.
+    set(DWMWA_CAPTION_COLOR, 0x141414);
+    set(DWMWA_BORDER_COLOR, 0x383A3A);
+    set(DWMWA_TEXT_COLOR, 0xEFEFEF);
+}
+
+fn read(root: HKEY, key: &str, value: &str) -> Option<String> {
+    let mut data = [0u16; 512];
+    let mut size = size_of_val(&data) as u32;
+    let (key, value) = (HSTRING::from(key), HSTRING::from(value));
+    let done = unsafe {
+        RegGetValueW(root, &key, &value, RRF_RT_REG_SZ, None, Some(data.as_mut_ptr().cast()), Some(&mut size))
+    };
+    done.is_ok().then(|| {
+        let end = data.iter().position(|c| *c == 0).unwrap_or(data.len());
+        String::from_utf16_lossy(&data[..end])
+    })
+}
+
+pub fn computer() -> Computer {
+    const VERSION: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+    let version = |name| read(HKEY_LOCAL_MACHINE, VERSION, name).unwrap_or_default();
+    let mut product = version("ProductName");
+    // Windows 11 в реестре до сих пор называет себя десятой.
+    if version("CurrentBuildNumber").parse::<u32>().is_ok_and(|b| b >= 22000) {
+        product = product.replace("Windows 10", "Windows 11");
+    }
+    let root = std::env::var("SystemDrive").unwrap_or("C:".into()) + "\\";
+    let (mut total, mut free) = (0, 0);
+    let disk = unsafe { GetDiskFreeSpaceExW(&HSTRING::from(root), None, Some(&mut total), Some(&mut free)) };
+    let mut memory = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    let known = unsafe { GlobalMemoryStatusEx(&mut memory) };
+    Computer {
+        name: std::env::var("COMPUTERNAME").unwrap_or_default(),
+        windows: format!("{product} {}", version("DisplayVersion")).trim().into(),
+        disk: disk.is_ok().then(|| (total.saturating_sub(free), total)),
+        memory: known.is_ok().then(|| (memory.ullTotalPhys - memory.ullAvailPhys, memory.ullTotalPhys)),
+    }
+}
+
+fn windows_dir() -> PathBuf {
+    std::env::var_os("SystemRoot").map_or_else(|| "C:\\Windows".into(), PathBuf::from)
+}
+
+/// Полный путь: чужая программа с тем же именем рядом с нашей не запустится.
+fn system_file(exe: &str) -> PathBuf {
+    windows_dir().join("System32").join(exe)
+}
+
+/// Что и с чем запустить.
+fn command(target: &Target) -> (HSTRING, HSTRING) {
+    match target {
+        Target::Settings(page) => (format!("ms-settings:{page}").into(), HSTRING::new()),
+        Target::Applet(name, page) => {
+            let page = if page.is_empty() { String::new() } else { format!(" /page {page}") };
+            (system_file("control.exe").as_os_str().into(), format!("/name Microsoft.{name}{page}").into())
+        }
+        Target::Run(exe, args) => (system_file(exe).as_os_str().into(), (*args).into()),
+        Target::Shell(path) => (path.as_str().into(), HSTRING::new()),
+    }
+}
+
+fn execute(target: &Target) -> windows::core::Result<()> {
+    let (file, args) = command(target);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_FLAG_NO_UI,
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(args.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe {
+        if !matches!(target, Target::Shell(_)) {
+            return ShellExecuteExW(&mut info);
+        }
+        // У задачи панели нет файла, только место в оболочке.
+        let mut list = std::ptr::null_mut();
+        SHParseDisplayName(&file, None, &mut list, 0, None)?;
+        info.fMask |= SEE_MASK_INVOKEIDLIST;
+        info.lpFile = PCWSTR::null();
+        info.lpIDList = list.cast();
+        let result = ShellExecuteExW(&mut info);
+        CoTaskMemFree(Some(list.cast_const().cast()));
+        result
+    }
+}
+
+fn take(text: windows::core::Result<PWSTR>) -> Option<String> {
+    let text = text.ok()?;
+    unsafe {
+        let copy = text.to_string().ok();
+        CoTaskMemFree(Some(text.0.cast_const().cast()));
+        copy.filter(|t| !t.trim().is_empty())
+    }
+}
+
+fn list(folder: PCWSTR) -> Vec<Native> {
+    let mut found = Vec::new();
+    unsafe {
+        let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(folder, None) else { return found };
+        let Ok(items) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else { return found };
+        loop {
+            let mut next = [None];
+            if items.Next(&mut next, None).is_err() {
+                break;
+            }
+            let [Some(item)] = next else { break };
+            let name = take(item.GetDisplayName(SIGDN_NORMALDISPLAY));
+            let path = take(item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING));
+            let group = item.cast::<IShellItem2>().ok().and_then(|i| take(i.GetString(&APPLICATION_NAME)));
+            if let (Some(name), Some(path)) = (name, path) {
+                found.push(Native { name, path, group: group.unwrap_or_default() });
+            }
+        }
+    }
+    found
+}
+
+/// Каноническое имя раздела, если это раздел самой Windows.
+fn microsoft_name(path: &str) -> Option<String> {
+    let id = &path[path.rfind("::{")? + 2..];
+    let id = &id[..=id.find('}')?];
+    let name = read(HKEY_CLASSES_ROOT, &format!("CLSID\\{id}"), "System.ApplicationName")?;
+    name.strip_prefix("Microsoft.").map(String::from)
+}
+
+/// Разделы, которые Windows держит файлами `.cpl` в своей папке: у них нет канонического имени.
+fn windows_file(path: &str) -> bool {
+    const OWN: [&str; 6] = ["joy.cpl", "irprops.cpl", "infocardcpl.cpl", "tabletpc.cpl", "telephon.cpl", "wscui.cpl"];
+    let path = path.to_lowercase();
+    OWN.iter().any(|f| path.ends_with(f))
+}
+
+fn found() -> Found {
+    let extra =
+        list(ALL_ITEMS).into_iter().filter(|n| microsoft_name(&n.path).is_none() && !windows_file(&n.path)).collect();
+    Found { extra, tasks: list(ALL_TASKS) }
+}
+
+#[derive(Default)]
+struct Shared {
+    found: Option<Found>,
+    error: Option<(String, Instant)>,
+}
+
+/// Оболочка живёт в своём потоке: чтение задач занимает заметное время, а запуск может ждать ответа Windows.
+pub struct Shell {
+    shared: Arc<Mutex<Shared>>,
+    send: Sender<Target>,
+}
+
+fn apartment() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    }
+}
+
+impl Shell {
+    pub fn start(changed: impl Fn() + Send + 'static) -> Self {
+        let (send, targets): (Sender<Target>, Receiver<Target>) = channel();
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let changed = Arc::new(Mutex::new(changed));
+        let (state, wake) = (shared.clone(), changed.clone());
+        std::thread::spawn(move || {
+            apartment();
+            let result = found();
+            lock(&state).found = Some(result);
+            lock(&wake)();
+        });
+        let state = shared.clone();
+        std::thread::spawn(move || {
+            apartment();
+            for target in targets {
+                let error = match execute(&target) {
+                    Ok(()) => None,
+                    // Человек сам отказался в запросе прав.
+                    Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => None,
+                    Err(e) => {
+                        let text = tr(("Не открылось", "Did not open", "Nu s-a deschis"));
+                        Some((format!("{text}: {}", e.message().trim()), Instant::now()))
+                    }
+                };
+                lock(&state).error = error;
+                lock(&changed)();
+            }
+        });
+        Self { shared, send }
+    }
+
+    pub fn found(&self) -> Option<Found> {
+        lock(&self.shared).found.take()
+    }
+
+    pub fn open(&self, target: &Target) {
+        let _ = self.send.send(target.clone());
+    }
+
+    pub fn error(&self) -> Option<String> {
+        let shared = lock(&self.shared);
+        shared.error.as_ref().filter(|e| e.1.elapsed() < Duration::from_secs(10)).map(|e| e.0.clone())
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Имена разделов, зарегистрированных в этой Windows.
+fn registered() -> Vec<String> {
+    let mut names = Vec::new();
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, NAMESPACE, None, KEY_READ, &mut key).is_err() {
+            return names;
+        }
+        for index in 0.. {
+            let mut id = [0u16; 128];
+            let mut size = id.len() as u32;
+            if RegEnumKeyExW(key, index, Some(PWSTR(id.as_mut_ptr())), &mut size, None, None, None, None).is_err() {
+                break;
+            }
+            names.extend(microsoft_name(&format!("::{}", String::from_utf16_lossy(&id[..size as usize]))));
+        }
+        let _ = RegCloseKey(key);
+    }
+    names
+}
+
+/// Только читает: каких пунктов каталога нет в этой Windows и что она нашла сама.
+pub fn report(path: &str) {
+    apartment();
+    let names = registered();
+    let mut missing = Vec::new();
+    for item in catalog::sections().into_iter().flat_map(|s| s.items) {
+        let there = match &item.to {
+            Target::Applet(name, _) => names.iter().any(|n| n == name),
+            Target::Run(exe, args) => {
+                let file = args.split(' ').next().filter(|a| a.contains('.'));
+                system_file(exe).exists() && file.is_none_or(|f| system_file(f).exists())
+            }
+            _ => true,
+        };
+        if !there {
+            missing.push(item.to.key());
+        }
+    }
+    let found = found();
+    let native = |list: &[Native]| -> Vec<_> {
+        list.iter().map(|n| serde_json::json!({"name": n.name, "group": n.group, "path": n.path})).collect()
+    };
+    let computer = computer();
+    let value = serde_json::json!({
+        "missing": missing,
+        "registered": names,
+        "extra": native(&found.extra),
+        "tasks": native(&found.tasks),
+        "windows": computer.windows,
+        "disk": computer.disk,
+        "memory": computer.memory,
+    });
+    let _ = std::fs::write(path, serde_json::to_string_pretty(&value).unwrap_or_default());
+}
