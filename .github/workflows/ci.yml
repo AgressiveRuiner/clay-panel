@@ -3,7 +3,6 @@ name: Сборка и тесты
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
 
 permissions:
@@ -61,10 +60,16 @@ jobs:
           path: target/release/claypanel.exe
           if-no-files-found: error
       - name: Выложить выпуск
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Выпуск появляется, когда в Cargo.toml новая версия
+          $tag = 'v' + (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          $have = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name'
+          if ($LASTEXITCODE) { throw 'не удалось прочитать список выпусков' }
+          if ($have -contains $tag) { "$tag уже выложен"; exit 0 }
           Compress-Archive target/release/claypanel.exe, install.cmd, install.ps1, LICENSE, assets/OFL.txt claypanel.zip
-          gh release create $env:GITHUB_REF_NAME claypanel.zip target/release/claypanel.exe --title "ClayPanel $env:GITHUB_REF_NAME" --generate-notes
+          gh release create $tag claypanel.zip target/release/claypanel.exe --target $env:GITHUB_SHA --title "ClayPanel $tag" --generate-notes
+          if ($LASTEXITCODE) { throw 'выпуск не создан' }
