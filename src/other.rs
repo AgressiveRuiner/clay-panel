@@ -46,6 +46,14 @@ impl Shell {
         VALUES.with_borrow_mut(|v| v.insert(knob, value));
     }
 
+    pub fn stuck(&self) -> Option<&'static str> {
+        std::env::var_os("CLAYPANEL_STUCK").map(|_| "personalization-colors")
+    }
+
+    pub fn restart_settings(&self, page: &'static str) {
+        println!("restart {page}");
+    }
+
     pub fn changed(&self) -> bool {
         false
     }

@@ -858,15 +858,29 @@ impl eframe::App for Window {
             ui.scope(|ui| {
                 ui.set_max_width(width);
                 self.search_box(ui);
-                if let Some(error) = self.shell.error() {
-                    egui::Frame::new()
-                        .fill(ACCENT.gamma_multiply(0.14))
-                        .corner_radius(CornerRadius::same(12))
-                        .inner_margin(Margin::symmetric(16, 10))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(error);
-                        });
+                let notice = egui::Frame::new()
+                    .fill(ACCENT.gamma_multiply(0.14))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::symmetric(16, 10));
+                if let Some(page) = self.shell.stuck() {
+                    notice.show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(tr((
+                            "«Параметры» Windows не показали окно. Похоже, они зависли",
+                            "Windows Settings did not show its window. It seems to be stuck",
+                            "Setările Windows nu și-au afișat fereastra. Se pare că s-au blocat",
+                        )));
+                        ui.spacing_mut().button_padding = vec2(14.0, 7.0);
+                        let name = tr(("Перезапустить «Параметры»", "Restart Settings", "Repornește Setările"));
+                        if ui.button(name).clicked() {
+                            self.shell.restart_settings(page);
+                        }
+                    });
+                } else if let Some(error) = self.shell.error() {
+                    notice.show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(error);
+                    });
                 }
             });
             let place = (self.page, self.own.is_some(), self.query.is_empty());

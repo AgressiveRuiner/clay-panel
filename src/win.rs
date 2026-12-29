@@ -13,12 +13,13 @@ use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{GUID, HSTRING, Interface, PCWSTR, PWSTR, w};
+use windows::core::{BOOL, GUID, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use crate::catalog::{self, Target};
 use crate::i18n::tr;
@@ -243,6 +244,8 @@ struct Shared {
     error: Option<(String, Instant)>,
     /// Windows закончила менять настройку.
     changed: bool,
+    /// Страница, которую «Параметры» так и не показали.
+    stuck: Option<&'static str>,
 }
 
 /// Оболочка живёт в своём потоке: чтение задач занимает заметное время, а запуск может ждать ответа Windows.
@@ -253,7 +256,84 @@ pub struct Shell {
 
 enum Job {
     Open(Target),
+    /// Завершить зависшие «Параметры» и открыть страницу снова.
+    Restart(&'static str),
     Set(Knob, i64),
+}
+
+/// Процессы «Параметров» этого сеанса.
+fn settings_processes() -> Vec<u32> {
+    let mut found = Vec::new();
+    unsafe {
+        let Ok(list) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return found };
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(list, &mut entry).is_ok();
+        while more {
+            let end = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
+            if String::from_utf16_lossy(&entry.szExeFile[..end]).eq_ignore_ascii_case("SystemSettings.exe") {
+                found.push(entry.th32ProcessID);
+            }
+            more = Process32NextW(list, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(list);
+    }
+    found
+}
+
+struct Search {
+    pids: Vec<u32>,
+    found: bool,
+}
+
+/// Содержимое «Параметров» лежит дочерним окном в общей рамке приложений.
+unsafe extern "system" fn inner(hwnd: HWND, search: LPARAM) -> BOOL {
+    unsafe {
+        let search = &mut *(search.0 as *mut Search);
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        search.found |= search.pids.contains(&pid);
+        (!search.found).into()
+    }
+}
+
+unsafe extern "system" fn frame(hwnd: HWND, search: LPARAM) -> BOOL {
+    unsafe {
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
+        // Скрытое DWM окно считается видимым для остальной Windows, а человек его не видит.
+        if IsWindowVisible(hwnd).as_bool() && cloaked == 0 && inner(hwnd, search).as_bool() {
+            let _ = EnumChildWindows(Some(hwnd), Some(inner), search);
+        }
+        (!(*(search.0 as *const Search)).found).into()
+    }
+}
+
+/// Дождаться, пока окно «Параметров» действительно появится на экране.
+fn settings_shown(limit: Duration) -> bool {
+    let start = Instant::now();
+    loop {
+        let mut search = Search { pids: settings_processes(), found: false };
+        if !search.pids.is_empty() {
+            let _ = unsafe { EnumWindows(Some(frame), LPARAM(&raw mut search as isize)) };
+        }
+        if search.found || start.elapsed() > limit {
+            return search.found;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Только по кнопке в окне: человек сам решил перезапустить «Параметры».
+fn end_settings() {
+    for pid in settings_processes() {
+        unsafe {
+            if let Ok(process) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) {
+                let _ = TerminateProcess(process, 0);
+                WaitForSingleObject(process, 3000);
+                let _ = CloseHandle(process);
+            }
+        }
+    }
 }
 
 fn finish(state: &Mutex<Shared>, result: windows::core::Result<()>, text: crate::i18n::Text) {
@@ -285,7 +365,7 @@ impl Shell {
             lock(&state).found = Some(result);
             lock(&wake)();
         });
-        let state = shared.clone();
+        let (state, again) = (shared.clone(), send.clone());
         std::thread::spawn(move || {
             apartment();
             for job in jobs {
@@ -295,10 +375,21 @@ impl Shell {
                     Job::Open(target) => {
                         std::thread::spawn(move || {
                             apartment();
+                            lock(&state).stuck = None;
                             let result = execute(&target, SW_SHOWNORMAL);
+                            if let (Ok(()), Target::Settings(page)) = (&result, &target)
+                                && !settings_shown(Duration::from_secs(8))
+                            {
+                                lock(&state).stuck = Some(page);
+                            }
                             finish(&state, result, ("Не открылось", "Did not open", "Nu s-a deschis"));
                             lock(&changed)();
                         });
+                    }
+                    Job::Restart(page) => {
+                        lock(&state).stuck = None;
+                        end_settings();
+                        let _ = again.send(Job::Open(Target::Settings(page)));
                     }
                     // Перемены идут по порядку.
                     Job::Set(knob, value) => {
@@ -323,6 +414,14 @@ impl Shell {
     /// Рассылка о перемене ждёт ответа всех окон, поэтому не в потоке нашего окна.
     pub fn set(&self, knob: Knob, value: i64) {
         let _ = self.send.send(Job::Set(knob, value));
+    }
+
+    pub fn stuck(&self) -> Option<&'static str> {
+        lock(&self.shared).stuck
+    }
+
+    pub fn restart_settings(&self, page: &'static str) {
+        let _ = self.send.send(Job::Restart(page));
     }
 
     pub fn changed(&self) -> bool {
@@ -412,7 +511,11 @@ pub fn open(key: &str) -> Result<(), String> {
         None => catalog::sections().into_iter().flat_map(|s| s.items).map(|i| i.to).find(|t| t.key() == key),
     };
     let target = target.ok_or_else(|| format!("нет пункта {key}"))?;
-    execute(&target, SW_SHOWMINNOACTIVE).map_err(|e| e.message())
+    execute(&target, SW_SHOWMINNOACTIVE).map_err(|e| e.message())?;
+    if matches!(target, Target::Settings(_)) && !settings_shown(Duration::from_secs(8)) {
+        return Err("«Параметры» Windows не показали окно".into());
+    }
+    Ok(())
 }
 
 /// Меняет каждую настройку своих страниц, читает обратно и возвращает прежнюю.
