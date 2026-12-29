@@ -19,6 +19,10 @@ const CARD: Color32 = Color32::from_rgb(0x24, 0x24, 0x23);
 const LINE: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x38);
 const HOVER: Color32 = Color32::from_rgb(0x2E, 0x2E, 0x2C);
 const TEXT: Color32 = Color32::from_rgb(0xEF, 0xEF, 0xEF);
+/// Поле ввода приложения Claude: серая заливка и тонкая рамка чуть светлее.
+const FIELD: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
+const FIELD_LINE: Color32 = Color32::from_rgb(0x40, 0x40, 0x40);
+const FIELD_FOCUS: Color32 = Color32::from_rgb(0x5A, 0x5A, 0x5A);
 const DIM: Color32 = Color32::from_rgb(0x9C, 0x9C, 0x9C);
 const ACCENT: Color32 = Color32::from_rgb(0xD9, 0x77, 0x57);
 
@@ -277,10 +281,9 @@ impl Window {
             ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
         }
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
-        ui.painter().rect_filled(rect, CornerRadius::same(14), CARD);
-        if focused {
-            ui.painter().rect_stroke(rect, CornerRadius::same(14), Stroke::new(1.5, ACCENT), StrokeKind::Inside);
-        }
+        ui.painter().rect_filled(rect, CornerRadius::same(14), FIELD);
+        let edge = Stroke::new(1.0, if focused { FIELD_FOCUS } else { FIELD_LINE });
+        ui.painter().rect_stroke(rect, CornerRadius::same(14), edge, StrokeKind::Inside);
         let lens = rect.left_center() + vec2(23.0, -1.0);
         ui.painter().circle_stroke(lens, 5.5, Stroke::new(1.7, DIM));
         ui.painter().line_segment([lens + vec2(4.0, 4.0), lens + vec2(8.0, 8.0)], Stroke::new(1.7, DIM));
