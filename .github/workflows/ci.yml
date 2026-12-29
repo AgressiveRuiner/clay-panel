@@ -44,7 +44,10 @@ jobs:
         run: |
           $task = (Get-Content report.json -Raw | ConvertFrom-Json).tasks[0].path
           foreach ($key in 'applet:DateAndTime/1', 'applet:Sound/', 'ms-settings:about', 'run:cttune.exe ', "shell:$task") {
-            $p = Start-Process target\release\claypanel.exe -ArgumentList '--open', "`"$key`"" -PassThru -Wait
+            $p = Start-Process target\release\claypanel.exe -ArgumentList '--open', "`"$key`"" -PassThru
+            # -Wait ждал бы и открытые программой окна, а они сами не закрываются
+            $null = $p.Handle
+            if (-not $p.WaitForExit(60000)) { throw "не завершилась: $key" }
             Start-Sleep 3
             "$key -> $($p.ExitCode)"
             if ($p.ExitCode -and $key -notlike 'ms-settings*') { throw "не открылось: $key" }
