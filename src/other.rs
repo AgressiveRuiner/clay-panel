@@ -140,6 +140,8 @@ impl Shell {
         false
     }
 
+    pub fn forget_error(&self) {}
+
     pub fn error(&self) -> Option<String> {
         None
     }

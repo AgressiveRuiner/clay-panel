@@ -80,7 +80,7 @@ jobs:
             Write-Host "$($task.name) -> $($p.ExitCode) $(Get-Content error.txt)"
             if (-not $p.ExitCode) { $task.name; break }
           }
-          if (-not $opened) { '::warning::на этой Windows задачи панели не открываются' }
+          if (-not $opened) { throw 'ни одна задача не открылась' }
           Get-Process | Where-Object MainWindowTitle | Format-Table Name, MainWindowTitle
           Get-Process rundll32, control, cttune, SystemSettings -ErrorAction SilentlyContinue | Format-Table Name, Id
       - name: Проверить списки

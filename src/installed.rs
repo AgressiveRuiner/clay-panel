@@ -64,6 +64,11 @@ fn program(root: HKEY, place: &str, path: &str, id: &str, written: FILETIME) -> 
         let key = format!("Installer\\Products\\{}", programs::packed(id)?);
         self::text(HKEY_CLASSES_ROOT, &key, "ProductIcon")
     });
+    // Без своего значка подойдёт значок удалителя: у Discord и многих других он тот же.
+    let icon = icon.or_else(|| {
+        let file = command(remove.as_deref().filter(|_| !product)?).0;
+        Path::new(&file).is_file().then_some(file)
+    });
     Some(Program {
         id: format!("{place}\\{id}"),
         name,

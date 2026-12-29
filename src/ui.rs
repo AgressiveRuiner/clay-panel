@@ -287,6 +287,7 @@ impl Window {
             self.page = self.sections.iter().position(|s| s.rows.contains(&index));
             self.query.clear();
             self.results.clear();
+            self.shell.forget_error();
             self.own = Some(OwnPage::new(page, title));
             self.things = Default::default();
             self.read_list();
@@ -326,6 +327,7 @@ impl Window {
     }
 
     fn go(&mut self, page: Option<usize>) {
+        self.shell.forget_error();
         self.page = page;
         self.own = None;
         self.query.clear();

@@ -38,6 +38,7 @@ use crate::{Computer, Found, Native, TITLE};
 const ALL_ITEMS: PCWSTR = w!("shell:::{21EC2020-3AEA-1069-A2DD-08002B30309D}");
 /// Все задачи панели одним списком.
 const ALL_TASKS: PCWSTR = w!("shell:::{ED7BA470-8E54-465E-825C-99712043E01C}");
+const TASKS_ID: &str = "{ED7BA470-8E54-465E-825C-99712043E01C}";
 const NAMESPACE: PCWSTR = w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ControlPanel\\NameSpace");
 const APPLICATION_NAME: PROPERTYKEY =
     PROPERTYKEY { fmtid: GUID::from_u128(0xf29f85e0_4ff9_1068_ab91_08002b27b3d9), pid: 18 };
@@ -150,11 +151,15 @@ fn command(target: &Target) -> (HSTRING, HSTRING) {
             (system_file("control.exe").as_os_str().into(), format!("/name Microsoft.{name}{page}").into())
         }
         Target::Run(exe, args) => (system_file(exe).as_os_str().into(), (*args).into()),
+        // Такие пункты выполняет `invoke`.
         Target::Shell(path) => (path.as_str().into(), HSTRING::new()),
     }
 }
 
 fn execute(target: &Target, show: SHOW_WINDOW_CMD) -> windows::core::Result<()> {
+    if let Target::Shell(path) = target {
+        return invoke(path, show);
+    }
     let (file, args) = command(target);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -164,19 +169,39 @@ fn execute(target: &Target, show: SHOW_WINDOW_CMD) -> windows::core::Result<()> 
         nShow: show.0,
         ..Default::default()
     };
+    unsafe { ShellExecuteExW(&mut info) }
+}
+
+/// Задача или чужая панель: выполняет её обычное действие. Путь задачи разобрать обратно нельзя, Windows
+/// отвечает «параметр задан неверно», поэтому берём сам пункт из папки.
+fn invoke(path: &str, show: SHOW_WINDOW_CMD) -> windows::core::Result<()> {
     unsafe {
-        if !matches!(target, Target::Shell(_)) {
-            return ShellExecuteExW(&mut info);
+        let folder = if path.contains(TASKS_ID) { ALL_TASKS } else { ALL_ITEMS };
+        let same = |i: &IShellItem| take(i.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING)).as_deref() == Some(path);
+        let item = match items(folder).into_iter().find(same) {
+            Some(item) => item,
+            None => SHCreateItemFromParsingName(&HSTRING::from(path), None)?,
+        };
+        let actions: IContextMenu = item.BindToHandler(None, &BHID_SFUIObject)?;
+        let menu = CreatePopupMenu()?;
+        const FIRST: u32 = 1;
+        let filled = actions.QueryContextMenu(menu, 0, FIRST, 0x7FFF, CMF_DEFAULTONLY).ok();
+        let usual = GetMenuDefaultItem(menu, 0, GMDI_USEDISABLED);
+        let _ = DestroyMenu(menu);
+        filled?;
+        if usual == u32::MAX {
+            return Err(ERROR_NO_ASSOCIATION.into());
         }
-        // У задачи панели нет файла, только место в оболочке.
-        let mut list = std::ptr::null_mut();
-        SHParseDisplayName(&file, None, &mut list, 0, None)?;
-        info.fMask |= SEE_MASK_INVOKEIDLIST;
-        info.lpFile = PCWSTR::null();
-        info.lpIDList = list.cast();
-        let result = ShellExecuteExW(&mut info);
-        CoTaskMemFree(Some(list.cast_const().cast()));
-        result
+        let command = CMINVOKECOMMANDINFO {
+            cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32,
+            // Поток сразу закончится, поэтому Windows должна всё сделать до возврата.
+            fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+            // Вместо имени действия его номер.
+            lpVerb: windows::core::PCSTR((usual - FIRST) as usize as *const u8),
+            nShow: show.0,
+            ..Default::default()
+        };
+        actions.InvokeCommand(&command)
     }
 }
 
@@ -207,7 +232,7 @@ fn take(text: windows::core::Result<PWSTR>) -> Option<String> {
     }
 }
 
-fn list(folder: PCWSTR) -> Vec<Native> {
+fn items(folder: PCWSTR) -> Vec<IShellItem> {
     let mut found = Vec::new();
     unsafe {
         let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(folder, None) else { return found };
@@ -218,16 +243,22 @@ fn list(folder: PCWSTR) -> Vec<Native> {
                 break;
             }
             let [Some(item)] = next else { break };
-            let name = take(item.GetDisplayName(SIGDN_NORMALDISPLAY));
-            let path = take(item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING));
-            let group = item.cast::<IShellItem2>().ok().and_then(|i| take(i.GetString(&APPLICATION_NAME)));
-            // Безымянные пункты Windows называет их же путём.
-            if let (Some(name), Some(path)) = (name.filter(|n| !n.starts_with("::{")), path) {
-                found.push(Native { name, path, group: group.unwrap_or_default() });
-            }
+            found.push(item);
         }
     }
     found
+}
+
+fn list(folder: PCWSTR) -> Vec<Native> {
+    let read = |item: IShellItem| unsafe {
+        let name = take(item.GetDisplayName(SIGDN_NORMALDISPLAY));
+        let path = take(item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING))?;
+        let group = item.cast::<IShellItem2>().ok().and_then(|i| take(i.GetString(&APPLICATION_NAME)));
+        // Безымянные пункты Windows называет их же путём.
+        let name = name.filter(|n| !n.starts_with("::{"))?;
+        Some(Native { name, path, group: group.unwrap_or_default() })
+    };
+    items(folder).into_iter().filter_map(read).collect()
 }
 
 /// Каноническое имя раздела, если это раздел самой Windows.
@@ -519,6 +550,12 @@ impl Shell {
 
     pub fn changed(&self) -> bool {
         std::mem::take(&mut lock(&self.shared).changed)
+    }
+
+    /// Человек ушёл на другую страницу: прежняя ошибка к ней не относится.
+    pub fn forget_error(&self) {
+        let mut shared = lock(&self.shared);
+        (shared.error, shared.stuck) = (None, None);
     }
 
     pub fn error(&self) -> Option<String> {
