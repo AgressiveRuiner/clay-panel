@@ -9,8 +9,10 @@ pub enum Own {
     Keyboard,
     Power,
     Explorer,
+    Programs,
 }
 
+/// Страницы с настройками.
 #[cfg(any(windows, test))]
 pub const ALL: [Own; 4] = [Own::Mouse, Own::Keyboard, Own::Power, Own::Explorer];
 
@@ -21,6 +23,7 @@ impl Own {
             Own::Keyboard => "keyboard",
             Own::Power => "power",
             Own::Explorer => "explorer",
+            Own::Programs => "programs",
         }
     }
 
@@ -44,6 +47,9 @@ impl Own {
                 "FolderOptions",
                 ("Остальные параметры папок", "The rest of the folder options", "Celelalte opțiuni pentru foldere"),
             ),
+            Own::Programs => {
+                ("ProgramsAndFeatures", ("Прежний список программ", "The old program list", "Vechea listă"))
+            }
         }
     }
 }
@@ -351,6 +357,8 @@ pub fn groups(page: Own, battery: bool) -> Vec<Group> {
             }
             all
         }
+        // Здесь список, а не настройки: programs_page.rs.
+        Own::Programs => Vec::new(),
         Own::Explorer => vec![
             Group {
                 name: ("Файлы", "Files", "Fișiere"),

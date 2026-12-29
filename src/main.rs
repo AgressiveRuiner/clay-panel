@@ -4,6 +4,7 @@ mod catalog;
 mod i18n;
 mod icons;
 mod pages;
+mod programs;
 mod recent;
 mod search;
 #[cfg(windows)]

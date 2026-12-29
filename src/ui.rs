@@ -1,5 +1,8 @@
 //! Окно: боковая панель, карточки разделов и поиск. Цвета темы «Глина».
 
+#[path = "programs_page.rs"]
+mod programs_page;
+
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -102,6 +105,7 @@ impl OwnPage {
 pub struct Window {
     shell: Shell,
     own: Option<OwnPage>,
+    programs: programs_page::Programs,
     /// Все пункты: из каталога, потом найденные в Windows.
     rows: Vec<Row>,
     entries: Vec<Entry>,
@@ -197,6 +201,7 @@ impl Window {
         let mut window = Self {
             shell,
             own: None,
+            programs: Default::default(),
             rows: Vec::new(),
             entries: Vec::new(),
             sections: Vec::new(),
@@ -279,11 +284,23 @@ impl Window {
             self.query.clear();
             self.results.clear();
             self.own = Some(OwnPage::new(page, title));
+            self.read_programs();
         } else {
             self.shell.open(&to);
         }
         recent::add(&mut self.recent, to.key());
         recent::save(&self.recent);
+    }
+
+    fn read_programs(&self) {
+        if self.on_programs() {
+            self.shell.read_programs(self.programs.known());
+        }
+    }
+
+    /// Открыт список программ: верхнее поле ищет в нём.
+    fn on_programs(&self) -> bool {
+        self.own.as_ref().is_some_and(|o| o.page == Own::Programs)
     }
 
     fn go(&mut self, page: Option<usize>) {
@@ -326,22 +343,30 @@ impl Window {
             self.go(page);
         }
         // Внизу, если хватает высоты.
-        let need = 104.0;
+        let need = 128.0;
         if ui.available_height() > need {
             ui.add_space(ui.available_height() - need);
             meter(ui, tr(("Системный диск", "System drive", "Disc de sistem")), self.computer.disk);
             meter(ui, tr(("Память", "Memory", "Memorie")), self.computer.memory);
+            ui.label(RichText::new(concat!("ClayPanel ", env!("CARGO_PKG_VERSION"))).size(12.0).color(DIM));
         }
     }
 
     fn search_box(&mut self, ui: &mut Ui) {
         let id = Id::unique(SEARCH);
+        let programs = self.on_programs();
+        // На странице программ поле ищет среди них, запрос хранит сама страница.
+        let mut query = match &mut self.own {
+            Some(own) if programs => std::mem::take(&mut own.text),
+            _ => std::mem::take(&mut self.query),
+        };
         let focused = ui.memory(|m| m.has_focus(id));
         // Можно просто начать печатать.
         let typed = ui.input(|i| {
             let find = i.modifiers.command && i.key_pressed(Key::F);
             find || i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if !t.trim().is_empty()))
         });
+        let mut changed = false;
         if typed && !focused {
             ui.memory_mut(|m| m.request_focus(id));
             let text: String = ui.input(|i| {
@@ -350,12 +375,11 @@ impl Window {
                     .filter_map(|e| if let egui::Event::Text(t) = e { Some(t.as_str()) } else { None })
                     .collect()
             });
-            self.query.push_str(&text);
-            self.results = search::find(&self.entries, &self.query);
-            self.selected = 0;
+            query.push_str(&text);
+            changed = true;
             // Курсор в конец, иначе следующая буква встанет перед первой.
             let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
-            let end = egui::text::CCursor::new(self.query.chars().count());
+            let end = egui::text::CCursor::new(query.chars().count());
             state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
             state.store(ui.ctx(), id);
             ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
@@ -368,8 +392,12 @@ impl Window {
         ui.painter().circle_stroke(lens, 5.5, Stroke::new(1.7, DIM));
         ui.painter().line_segment([lens + vec2(4.0, 4.0), lens + vec2(8.0, 8.0)], Stroke::new(1.7, DIM));
         let inner = Rect::from_min_max(pos2(rect.left() + 42.0, rect.top()), rect.max - vec2(14.0, 0.0));
-        let hint = tr(("Найти настройку", "Find a setting", "Căutați o setare"));
-        let edit = egui::TextEdit::singleline(&mut self.query)
+        let hint = tr(if programs {
+            ("Найти программу", "Find a program", "Căutați un program")
+        } else {
+            ("Найти настройку", "Find a setting", "Căutați o setare")
+        });
+        let edit = egui::TextEdit::singleline(&mut query)
             .id(id)
             .frame(egui::Frame::NONE)
             .font(FontId::proportional(15.0))
@@ -377,9 +405,16 @@ impl Window {
             .align(egui::Align2::LEFT_CENTER)
             .desired_width(inner.width());
         let response = ui.put(inner, edit);
-        if response.changed() {
-            self.results = search::find(&self.entries, &self.query);
-            self.selected = 0;
+        changed |= response.changed();
+        match &mut self.own {
+            Some(own) if programs => own.text = query,
+            _ => {
+                self.query = query;
+                if changed {
+                    self.results = search::find(&self.entries, &self.query);
+                    self.selected = 0;
+                }
+            }
         }
         self.search_keys(ui, response.has_focus() || response.lost_focus());
     }
@@ -394,6 +429,8 @@ impl Window {
             if !self.query.is_empty() {
                 self.query.clear();
                 self.results.clear();
+            } else if self.on_programs() && self.own.as_ref().is_some_and(|o| !o.text.is_empty()) {
+                self.own.iter_mut().for_each(|o| o.text.clear());
             } else if self.own.take().is_none() {
                 self.page = None;
             }
@@ -667,6 +704,11 @@ impl Window {
                 });
             }
         });
+        if own.page == Own::Programs
+            && let Some((program, action)) = self.programs.show(ui, &own.text)
+        {
+            self.shell.program(program, action);
+        }
         for group in pages::groups(own.page, own.battery) {
             // Чего нет в этой Windows, того не показываем.
             let rows: Vec<pages::Row> = group
@@ -829,12 +871,20 @@ impl OwnPage {
 impl eframe::App for Window {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.take_found();
+        if self.on_programs() {
+            let (all, pictures) = self.shell.programs();
+            if all.is_some() {
+                self.programs.all = all;
+            }
+            self.programs.add_icons(ui.ctx(), pictures);
+        }
         if self.shell.changed() || ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true))))
         {
             // Настройку могли поменять и в другом окне.
             if let Some(own) = &mut self.own {
                 own.reread();
             }
+            self.read_programs();
         }
         // Числа внизу обновляются, только пока окно впереди.
         if ui.input(|i| i.focused) {
@@ -842,6 +892,8 @@ impl eframe::App for Window {
             if self.updated.elapsed() >= period {
                 self.computer = sys::computer();
                 self.updated = Instant::now();
+                // Удалитель закончил работу сам по себе, список должен это заметить.
+                self.read_programs();
             }
             ui.ctx().request_repaint_after(period);
         }

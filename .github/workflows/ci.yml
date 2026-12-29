@@ -32,6 +32,10 @@ jobs:
           $p = Start-Process target\release\claypanel.exe -ArgumentList --report,report.json -PassThru -Wait
           if ($p.ExitCode) { throw "код $($p.ExitCode)" }
           if ((Get-Content report.json -Raw | ConvertFrom-Json).tasks.Count -lt 50) { throw 'Windows не отдала список задач' }
+          $programs = (Get-Content report.json -Raw | ConvertFrom-Json).programs
+          $programs | Format-Table name, version, size, remove_found, change_found, icon_found -AutoSize | Out-String -Width 200
+          if ($programs.Count -lt 10) { throw 'Windows не отдала список программ' }
+          if (-not ($programs | Where-Object icon_found)) { throw 'ни одного значка' }
       - name: Записать и вернуть каждую настройку
         shell: pwsh
         run: |
@@ -41,8 +45,7 @@ jobs:
       - name: Открыть пункты каждого вида
         shell: pwsh
         run: |
-          $task = (Get-Content report.json -Raw | ConvertFrom-Json).tasks[0].path
-          foreach ($key in 'applet:DateAndTime/1', 'applet:Sound/', 'ms-settings:about', 'run:cttune.exe ', "shell:$task") {
+          foreach ($key in 'applet:DateAndTime/1', 'applet:Sound/', 'ms-settings:about', 'run:cttune.exe ') {
             $p = Start-Process target\release\claypanel.exe -ArgumentList '--open', "`"$key`"" -PassThru
             # -Wait ждал бы и открытые программой окна, а они сами не закрываются
             $null = $p.Handle
@@ -51,6 +54,15 @@ jobs:
             "$key -> $($p.ExitCode)"
             if ($p.ExitCode -and $key -notlike 'ms-settings*') { throw "не открылось: $key" }
           }
+          # На серверной Windows открываются не все задачи, хватит одной
+          $opened = foreach ($task in (Get-Content report.json -Raw | ConvertFrom-Json).tasks | Select-Object -First 12) {
+            $p = Start-Process target\release\claypanel.exe -ArgumentList '--open', "`"shell:$($task.path)`"" -PassThru -RedirectStandardError error.txt
+            $null = $p.Handle
+            if (-not $p.WaitForExit(60000)) { throw "не завершилась: $($task.name)" }
+            Write-Host "$($task.name) -> $($p.ExitCode) $(Get-Content error.txt)"
+            if (-not $p.ExitCode) { $task.name; break }
+          }
+          if (-not $opened) { throw 'ни одна задача не открылась' }
           Get-Process | Where-Object MainWindowTitle | Format-Table Name, MainWindowTitle
           Get-Process rundll32, control, cttune, SystemSettings -ErrorAction SilentlyContinue | Format-Table Name, Id
       - name: Сохранить готовую программу

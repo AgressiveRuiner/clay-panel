@@ -6,6 +6,8 @@ A dark control panel for Windows 11. One Rust exe, no installation, no administr
 
 ![Home](docs/home.png)
 
+![](docs/programs.png)
+
 ![](docs/mouse.png)
 
 - The eight familiar sections and every item of the standard panel
@@ -13,7 +15,7 @@ A dark control panel for Windows 11. One Rust exe, no installation, no administr
 - Panels of other programs get their own section
 - Recent items, disk space and memory
 
-Mouse, keyboard, power and File Explorer options are set right in the program: changes apply at once and can be undone. For the rest it opens the page in the Settings app, or the classic window if there is none; those items are listed separately. A shield marks items that run as administrator.
+Mouse, keyboard, power and File Explorer options are set right in the program: changes apply at once and can be undone. Programs can be searched, sorted, uninstalled or changed there too. For the rest it opens the page in the Settings app, or the classic window if there is none; those items are listed separately. A shield marks items that run as administrator.
 
 ## Running
 

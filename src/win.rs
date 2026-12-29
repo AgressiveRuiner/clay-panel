@@ -1,5 +1,7 @@
 //! Windows: запуск пунктов, чтение панели управления из оболочки, сведения о компьютере.
 
+#[path = "installed.rs"]
+mod installed;
 #[path = "knobs.rs"]
 mod knobs;
 
@@ -24,6 +26,7 @@ use windows::core::{BOOL, GUID, HSTRING, Interface, PCWSTR, PWSTR, w};
 use crate::catalog::{self, Target};
 use crate::i18n::tr;
 use crate::pages::{self, Kind, Knob};
+use crate::programs::{Action, Picture, Program};
 pub use knobs::{battery, get, options};
 
 use crate::{Computer, Found, Native, TITLE};
@@ -176,6 +179,24 @@ fn execute(target: &Target, show: SHOW_WINDOW_CMD) -> windows::core::Result<()> 
     }
 }
 
+/// Запускает штатный удалитель программы. Права администратора он просит сам.
+fn run_program(program: &Program, action: Action) -> windows::core::Result<()> {
+    let Some(line) = program.command(action) else { return Ok(()) };
+    let (file, args) = installed::command(line);
+    let own = system_file(&file);
+    let file = if own.is_file() { own.as_os_str().into() } else { HSTRING::from(file) };
+    let args = HSTRING::from(args);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_FLAG_NO_UI,
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(args.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe { ShellExecuteExW(&mut info) }
+}
+
 fn take(text: windows::core::Result<PWSTR>) -> Option<String> {
     let text = text.ok()?;
     unsafe {
@@ -246,6 +267,8 @@ struct Shared {
     changed: bool,
     /// Страница, которую «Параметры» так и не показали.
     stuck: Option<&'static str>,
+    programs: Option<Vec<Program>>,
+    pictures: Vec<Picture>,
 }
 
 /// Оболочка живёт в своём потоке: чтение задач занимает заметное время, а запуск может ждать ответа Windows.
@@ -259,6 +282,9 @@ enum Job {
     /// Завершить зависшие «Параметры» и открыть страницу снова.
     Restart(&'static str),
     Set(Knob, i64),
+    /// Прочитать программы. Значки тех, что уже показаны, не нужны.
+    Programs(Vec<String>),
+    Program(Program, Action),
 }
 
 /// Процессы «Параметров» этого сеанса.
@@ -391,6 +417,28 @@ impl Shell {
                         end_settings();
                         let _ = again.send(Job::Open(Target::Settings(page)));
                     }
+                    Job::Programs(known) => {
+                        std::thread::spawn(move || {
+                            apartment();
+                            let all = installed::list();
+                            lock(&state).programs = Some(all.clone());
+                            lock(&changed)();
+                            let new = all.iter().filter(|p| !known.contains(&p.id));
+                            let pictures: Vec<Picture> = new.filter_map(installed::picture).collect();
+                            if !pictures.is_empty() {
+                                lock(&state).pictures.extend(pictures);
+                                lock(&changed)();
+                            }
+                        });
+                    }
+                    Job::Program(program, action) => {
+                        std::thread::spawn(move || {
+                            apartment();
+                            let result = run_program(&program, action);
+                            finish(&state, result, ("Не запустилось", "Did not start", "Nu a pornit"));
+                            lock(&changed)();
+                        });
+                    }
                     // Перемены идут по порядку.
                     Job::Set(knob, value) => {
                         let result = knobs::set(knob, value);
@@ -409,6 +457,19 @@ impl Shell {
 
     pub fn open(&self, target: &Target) {
         let _ = self.send.send(Job::Open(target.clone()));
+    }
+
+    pub fn read_programs(&self, known: Vec<String>) {
+        let _ = self.send.send(Job::Programs(known));
+    }
+
+    pub fn programs(&self) -> (Option<Vec<Program>>, Vec<Picture>) {
+        let mut shared = lock(&self.shared);
+        (shared.programs.take(), std::mem::take(&mut shared.pictures))
+    }
+
+    pub fn program(&self, program: Program, action: Action) {
+        let _ = self.send.send(Job::Program(program, action));
     }
 
     /// Рассылка о перемене ждёт ответа всех окон, поэтому не в потоке нашего окна.
@@ -489,7 +550,21 @@ pub fn report(path: &str) {
             serde_json::json!({"knob": format!("{:?}", r.knob), "value": get(r.knob), "options": options})
         })
         .collect();
+    let programs: Vec<_> = installed::list()
+        .iter()
+        .map(|p| {
+            // Команды только разбираем, ничего не запускаем.
+            let can = |a| p.command(a).map(installed::runnable);
+            serde_json::json!({
+                "name": p.name, "publisher": p.publisher, "version": p.version, "date": p.date, "size": p.size,
+                "remove": p.remove, "remove_found": can(Action::Remove), "change_found": can(Action::Change),
+                "icon": p.icon, "icon_found": installed::picture(p).is_some(),
+            })
+        })
+        .collect();
     let value = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "programs": programs,
         "knobs": values,
         "names": found.names,
         "missing": missing,

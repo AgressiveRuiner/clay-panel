@@ -509,9 +509,9 @@ pub fn sections() -> Vec<Section> {
             items: vec![
                 item(
                     ("Удаление программы", "Uninstall a program", "Dezinstalarea unui program"),
-                    ("Все установленные приложения", "All installed apps", "Toate aplicațiile instalate"),
-                    "удалить appwiz изменить восстановить",
-                    Settings("appsfeatures"),
+                    ("Список с размером и датой", "The list with size and date", "Lista cu dimensiune și dată"),
+                    "удалить appwiz изменить восстановить программы и компоненты programs and features",
+                    Page(Own::Programs),
                 ),
                 item(
                     ("Автозагрузка", "Startup apps", "Aplicații la pornire"),
@@ -530,10 +530,10 @@ pub fn sections() -> Vec<Section> {
                     Settings("defaultapps"),
                 ),
                 item(
-                    ("Программы и компоненты", "Programs and Features", "Programe și caracteristici"),
-                    ("Прежний список программ", "The old program list", "Vechea listă de programe"),
-                    "удалить appwiz изменить восстановить",
-                    Applet("ProgramsAndFeatures", ""),
+                    ("Приложения из магазина", "Store apps", "Aplicații din magazin"),
+                    ("Их нет в списке программ", "They are not in the program list", "Nu apar în lista de programe"),
+                    "microsoft store appx приложения удалить",
+                    Settings("appsfeatures"),
                 ),
                 admin(
                     ("Компоненты Windows", "Windows features", "Caracteristici Windows"),
@@ -824,11 +824,12 @@ pub fn sections() -> Vec<Section> {
 
 /// Старые разделы без своего пункта: имя у Microsoft, ключ пункта, который их заменил, и заменяет ли он
 /// все их задачи в поиске.
-pub const REPLACED: [(&str, &str, bool); 17] = [
+pub const REPLACED: [(&str, &str, bool); 18] = [
     ("Mouse", "own:mouse", true),
     ("Keyboard", "own:keyboard", true),
     ("PowerOptions", "own:power", true),
     ("FolderOptions", "own:explorer", true),
+    ("ProgramsAndFeatures", "own:programs", true),
     ("AutoPlay", "ms-settings:autoplay", true),
     ("DefaultPrograms", "ms-settings:defaultapps", true),
     ("DeviceManager", "run:mmc.exe devmgmt.msc", false),
