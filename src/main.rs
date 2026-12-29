@@ -51,6 +51,15 @@ fn main() {
         sys::report(path);
         return;
     }
+    if let [flag, key] = args.as_slice()
+        && flag == "--open"
+    {
+        if let Err(e) = sys::open(key) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if sys::already_running() {
         return;
     }

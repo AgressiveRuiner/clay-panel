@@ -131,14 +131,14 @@ fn command(target: &Target) -> (HSTRING, HSTRING) {
     }
 }
 
-fn execute(target: &Target) -> windows::core::Result<()> {
+fn execute(target: &Target, show: SHOW_WINDOW_CMD) -> windows::core::Result<()> {
     let (file, args) = command(target);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_FLAG_NO_UI,
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: PCWSTR(args.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
+        nShow: show.0,
         ..Default::default()
     };
     unsafe {
@@ -180,7 +180,8 @@ fn list(folder: PCWSTR) -> Vec<Native> {
             let name = take(item.GetDisplayName(SIGDN_NORMALDISPLAY));
             let path = take(item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING));
             let group = item.cast::<IShellItem2>().ok().and_then(|i| take(i.GetString(&APPLICATION_NAME)));
-            if let (Some(name), Some(path)) = (name, path) {
+            // Безымянные пункты Windows называет их же путём.
+            if let (Some(name), Some(path)) = (name.filter(|n| !n.starts_with("::{")), path) {
                 found.push(Native { name, path, group: group.unwrap_or_default() });
             }
         }
@@ -243,7 +244,7 @@ impl Shell {
         std::thread::spawn(move || {
             apartment();
             for target in targets {
-                let error = match execute(&target) {
+                let error = match execute(&target, SW_SHOWNORMAL) {
                     Ok(()) => None,
                     // Человек сам отказался в запросе прав.
                     Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => None,
@@ -331,4 +332,15 @@ pub fn report(path: &str) {
         "memory": computer.memory,
     });
     let _ = std::fs::write(path, serde_json::to_string_pretty(&value).unwrap_or_default());
+}
+
+/// Открывает один пункт свёрнутым, без окна программы: для проверки. Возвращает ошибку Windows.
+pub fn open(key: &str) -> Result<(), String> {
+    apartment();
+    let target = match key.strip_prefix("shell:") {
+        Some(path) => Some(Target::Shell(path.into())),
+        None => catalog::sections().into_iter().flat_map(|s| s.items).map(|i| i.to).find(|t| t.key() == key),
+    };
+    let target = target.ok_or_else(|| format!("нет пункта {key}"))?;
+    execute(&target, SW_SHOWMINNOACTIVE).map_err(|e| e.message())
 }

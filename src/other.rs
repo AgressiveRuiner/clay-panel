@@ -43,3 +43,7 @@ impl Shell {
 }
 
 pub fn report(_: &str) {}
+
+pub fn open(_: &str) -> Result<(), String> {
+    Ok(())
+}

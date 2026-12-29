@@ -33,6 +33,18 @@ jobs:
           $p = Start-Process target\release\claypanel.exe -ArgumentList --report,report.json -PassThru -Wait
           if ($p.ExitCode) { throw "код $($p.ExitCode)" }
           if ((Get-Content report.json -Raw | ConvertFrom-Json).tasks.Count -lt 50) { throw 'Windows не отдала список задач' }
+      - name: Открыть пункты каждого вида
+        shell: pwsh
+        run: |
+          $task = (Get-Content report.json -Raw | ConvertFrom-Json).tasks[0].path
+          foreach ($key in 'applet:Mouse/', 'applet:Sound/', 'ms-settings:about', 'run:cttune.exe ', "shell:$task") {
+            $p = Start-Process target\release\claypanel.exe -ArgumentList '--open', "`"$key`"" -PassThru -Wait
+            Start-Sleep 3
+            "$key -> $($p.ExitCode)"
+            if ($p.ExitCode -and $key -notlike 'ms-settings*') { throw "не открылось: $key" }
+          }
+          Get-Process | Where-Object MainWindowTitle | Format-Table Name, MainWindowTitle
+          Get-Process rundll32, control, cttune, SystemSettings -ErrorAction SilentlyContinue | Format-Table Name, Id
       - name: Сохранить готовую программу
         uses: actions/upload-artifact@v7
         with:
