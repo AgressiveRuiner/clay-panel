@@ -37,9 +37,12 @@ impl Things {
             return None;
         }
         let mut picked = None;
-        egui::Frame::new().fill(CARD).corner_radius(CornerRadius::same(14)).inner_margin(Margin::same(6)).show(
-            ui,
-            |ui| {
+        egui::Frame::new()
+            .fill(CARD)
+            .stroke(EDGE)
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::same(6))
+            .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for thing in rows {
                     let open = self.chosen.as_ref() == Some(&thing.id);
@@ -51,8 +54,7 @@ impl Things {
                         picked = Some((thing.id.clone(), key));
                     }
                 }
-            },
-        );
+            });
         picked
     }
 }
@@ -66,12 +68,12 @@ fn row(ui: &mut Ui, thing: &Thing, open: bool) -> bool {
     focus_ring(ui, &response, rect, 10);
     let ink = if thing.on { ACCENT } else { DIM };
     let at = pos2(rect.right() - 14.0, rect.center().y);
-    let state = ui.painter().text(at, egui::Align2::RIGHT_CENTER, &thing.state, FontId::proportional(13.0), ink);
+    let state = ui.painter().text(at, egui::Align2::RIGHT_CENTER, &thing.state, FontId::proportional(14.0), ink);
     let left = rect.left() + 16.0;
     let room = state.left() - 14.0 - left;
     let y = if thing.note.is_empty() { rect.center().y } else { rect.top() + 19.0 };
     line(ui, pos2(left, y), &thing.name, 14.5, TEXT, room);
-    line(ui, pos2(left, rect.top() + 38.0), &thing.note, 12.5, DIM, room);
+    line(ui, pos2(left, rect.top() + 38.0), &thing.note, 13.5, DIM, room);
     response.clicked()
 }
 
@@ -81,8 +83,8 @@ fn more(ui: &mut Ui, thing: &Thing, ask: &mut Option<Act>) -> Option<&'static st
         ui.spacing_mut().item_spacing.y = 6.0;
         for (name, value) in thing.details.iter().filter(|d| !d.1.is_empty()) {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(tr(*name)).size(13.0).color(DIM));
-                ui.add(egui::Label::new(RichText::new(value).size(13.0)).selectable(true));
+                ui.label(RichText::new(tr(*name)).size(14.0).color(DIM));
+                ui.add(egui::Label::new(RichText::new(value).size(14.0)).selectable(true));
             });
         }
         if let Some(text) = ask.and_then(|a| a.ask) {

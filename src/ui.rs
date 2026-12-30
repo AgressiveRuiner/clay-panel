@@ -22,16 +22,30 @@ use crate::{Computer, icons, recent, sys};
 
 const BG: Color32 = Color32::from_rgb(0x19, 0x19, 0x19);
 const SIDE: Color32 = Color32::from_rgb(0x14, 0x14, 0x14);
-const CARD: Color32 = Color32::from_rgb(0x24, 0x24, 0x23);
-const LINE: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x38);
-const HOVER: Color32 = Color32::from_rgb(0x2E, 0x2E, 0x2C);
+const CARD: Color32 = Color32::from_rgb(0x2D, 0x2D, 0x2C);
+const LINE: Color32 = Color32::from_rgb(0x4C, 0x4C, 0x49);
+const HOVER: Color32 = Color32::from_rgb(0x3C, 0x3C, 0x3A);
 const TEXT: Color32 = Color32::from_rgb(0xEF, 0xEF, 0xEF);
 /// Поле ввода приложения Claude: серая заливка и тонкая рамка чуть светлее.
 const FIELD: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
 const FIELD_LINE: Color32 = Color32::from_rgb(0x40, 0x40, 0x40);
 const FIELD_FOCUS: Color32 = Color32::from_rgb(0x5A, 0x5A, 0x5A);
-const DIM: Color32 = Color32::from_rgb(0x9C, 0x9C, 0x9C);
+const DIM: Color32 = Color32::from_rgb(0xC2, 0xC0, 0xBA);
 const ACCENT: Color32 = Color32::from_rgb(0xD9, 0x77, 0x57);
+/// Тонкая кромка карточки, чтобы она не сливалась с фоном.
+const EDGE: Stroke = Stroke { width: 1.0, color: Color32::from_rgb(0x42, 0x42, 0x40) };
+
+/// Цвета, которые сочетаются с терракотой: у каждого раздела свой, чтобы их было видно сразу.
+const HUES: [Color32; 8] = [
+    Color32::from_rgb(0x9C, 0xC4, 0x8A),
+    Color32::from_rgb(0x8A, 0xB4, 0xD8),
+    Color32::from_rgb(0xE0, 0xB3, 0x6A),
+    Color32::from_rgb(0xE0, 0x86, 0x68),
+    Color32::from_rgb(0xC3, 0xA0, 0xDC),
+    Color32::from_rgb(0xE3, 0x9A, 0xAE),
+    Color32::from_rgb(0x74, 0xC2, 0xB4),
+    Color32::from_rgb(0xC5, 0xC4, 0x78),
+];
 
 const SEARCH: &str = "search";
 const SHOWN: usize = 60;
@@ -188,7 +202,7 @@ fn meter(ui: &mut Ui, name: &str, value: Option<(u64, u64)>) {
     let part = (used as f32 / total as f32).clamp(0.0, 1.0);
     let free = tr(("свободно", "free", "liber"));
     let unit = tr(("ГБ", "GB", "GB"));
-    ui.label(RichText::new(name).size(13.0));
+    ui.label(RichText::new(name).size(14.0));
     ui.add_space(-6.0);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(3), LINE);
@@ -196,7 +210,7 @@ fn meter(ui: &mut Ui, name: &str, value: Option<(u64, u64)>) {
     ui.painter().rect_filled(fill, CornerRadius::same(3), ACCENT);
     ui.add_space(-6.0);
     let left = gigabytes(total.saturating_sub(used));
-    ui.label(RichText::new(format!("{free} {left} {unit}")).size(12.5).color(DIM));
+    ui.label(RichText::new(format!("{free} {left} {unit}")).size(13.5).color(DIM));
 }
 
 impl Window {
@@ -338,7 +352,7 @@ impl Window {
         ui.add_space(4.0);
         ui.add(egui::Label::new(RichText::new(&self.computer.name).size(17.0)).truncate());
         ui.add_space(-6.0);
-        ui.add(egui::Label::new(RichText::new(&self.computer.windows).size(13.0).color(DIM)).truncate());
+        ui.add(egui::Label::new(RichText::new(&self.computer.windows).size(14.0).color(DIM)).truncate());
         ui.add_space(12.0);
         let mut target = None;
         let pages: Vec<(Option<usize>, Icon, &str)> = std::iter::once((None, Icon::Home, tr(HOME)))
@@ -356,7 +370,7 @@ impl Window {
                 focus_ring(ui, &response, rect, 10);
                 let ink = if on { TEXT } else { DIM };
                 let sign = Rect::from_center_size(rect.left_center() + vec2(22.0, 0.0), Vec2::splat(19.0));
-                icons::draw(ui.painter(), sign, icon, ink, if on { ACCENT } else { ink });
+                icons::draw(ui.painter(), sign, icon, ink, page.map_or(ACCENT, |i| HUES[i % HUES.len()]));
                 line(ui, rect.left_center() + vec2(42.0, 0.0), name, 14.0, ink, rect.width() - 48.0);
                 if response.clicked() {
                     target = Some(page);
@@ -367,12 +381,12 @@ impl Window {
             self.go(page);
         }
         // Внизу, если хватает высоты.
-        let need = 128.0;
+        let need = 136.0;
         if ui.available_height() > need {
             ui.add_space(ui.available_height() - need);
             meter(ui, tr(("Системный диск", "System drive", "Disc de sistem")), self.computer.disk);
             meter(ui, tr(("Память", "Memory", "Memorie")), self.computer.memory);
-            ui.label(RichText::new(concat!("ClayPanel ", env!("CARGO_PKG_VERSION"))).size(12.0).color(DIM));
+            ui.label(RichText::new(concat!("ClayPanel ", env!("CARGO_PKG_VERSION"))).size(13.0).color(DIM));
         }
     }
 
@@ -485,14 +499,14 @@ impl Window {
         let width = rect.width() - if row.to.classic() { 176.0 } else { 76.0 };
         let y = if row.hint.is_empty() { rect.center().y } else { rect.top() + 19.0 };
         line(ui, pos2(rect.left() + 14.0, y), &row.name, 14.5, TEXT, width);
-        line(ui, pos2(rect.left() + 14.0, rect.top() + 38.0), &row.hint, 12.5, DIM, width);
+        line(ui, pos2(rect.left() + 14.0, rect.top() + 38.0), &row.hint, 13.5, DIM, width);
         let end = rect.right_center() - vec2(18.0, 0.0);
         let arrow = Stroke::new(1.6, if hot { ACCENT } else { DIM });
         ui.painter().line_segment([end + vec2(-2.5, -4.5), end + vec2(2.0, 0.0)], arrow);
         ui.painter().line_segment([end + vec2(2.0, 0.0), end + vec2(-2.5, 4.5)], arrow);
         if row.to.classic() {
             let place = end - vec2(if row.admin { 44.0 } else { 18.0 }, 0.0);
-            ui.painter().text(place, egui::Align2::RIGHT_CENTER, tr(OLD), FontId::proportional(12.0), DIM);
+            ui.painter().text(place, egui::Align2::RIGHT_CENTER, tr(OLD), FontId::proportional(13.0), DIM);
         }
         if row.admin {
             icons::admin(ui.painter(), Rect::from_center_size(end - vec2(26.0, 0.0), Vec2::splat(16.0)), DIM);
@@ -503,9 +517,12 @@ impl Window {
 
     fn list(&mut self, ui: &mut Ui, rows: &[usize], chosen: Option<usize>) {
         let mut clicked = None;
-        egui::Frame::new().fill(CARD).corner_radius(CornerRadius::same(14)).inner_margin(Margin::same(6)).show(
-            ui,
-            |ui| {
+        egui::Frame::new()
+            .fill(CARD)
+            .stroke(EDGE)
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::same(6))
+            .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for (n, &index) in rows.iter().enumerate() {
                     let response = self.row(ui, index, chosen == Some(n));
@@ -516,8 +533,7 @@ impl Window {
                         clicked = Some(index);
                     }
                 }
-            },
-        );
+            });
         self.follow = false;
         if let Some(index) = clicked {
             self.open(index);
@@ -552,11 +568,11 @@ impl Window {
             ui.spacing_mut().button_padding = vec2(14.0, 7.0);
             ui.spacing_mut().interact_size.y = 31.0;
             let title = tr(("Недавние", "Recent", "Recente"));
-            let wide = ui.painter().layout_no_wrap(title.into(), FontId::proportional(13.0), DIM).size().x;
+            let wide = ui.painter().layout_no_wrap(title.into(), FontId::proportional(14.0), DIM).size().x;
             let (rect, _) = ui.allocate_exact_size(vec2(wide + 4.0, 31.0), Sense::hover());
-            line(ui, rect.left_center(), title, 13.0, DIM, wide + 4.0);
+            line(ui, rect.left_center(), title, 14.0, DIM, wide + 4.0);
             for index in rows {
-                let text = RichText::new(&self.rows[index].name).size(13.0);
+                let text = RichText::new(&self.rows[index].name).size(14.0);
                 if ui.add(egui::Button::new(text).corner_radius(CornerRadius::same(16))).clicked() {
                     clicked = Some(index);
                 }
@@ -586,23 +602,24 @@ impl Window {
             name_for_reader(&card, section.name);
             let hot = card.contains_pointer();
             ui.painter().rect_filled(rect, CornerRadius::same(14), if hot { HOVER } else { CARD });
+            ui.painter().rect_stroke(rect, CornerRadius::same(14), EDGE, StrokeKind::Inside);
             focus_ring(ui, &card, rect, 14);
             let tile = Rect::from_min_size(rect.min + vec2(18.0, 18.0), Vec2::splat(44.0));
             ui.painter().rect_filled(tile, CornerRadius::same(12), BG);
-            icons::draw(ui.painter(), tile.shrink(9.0), section.icon, TEXT, ACCENT);
+            icons::draw(ui.painter(), tile.shrink(9.0), section.icon, TEXT, HUES[i % HUES.len()]);
             let left = rect.left() + 78.0;
             let room = rect.right() - 16.0 - left;
             line(ui, pos2(left, rect.top() + 29.0), section.name, 17.0, TEXT, room);
             for (n, &index) in section.rows.iter().take(3).enumerate() {
                 let y = rect.top() + 59.0 + 26.0 * n as f32;
                 let name = &self.rows[index].name;
-                let font = FontId::proportional(13.5);
+                let font = FontId::proportional(14.0);
                 let wide = ui.painter().layout_no_wrap(name.clone(), font, DIM).size().x.min(room);
                 let hit = Rect::from_min_size(pos2(left - 6.0, y - 13.0), vec2(wide + 12.0, 26.0));
                 let link = ui.interact(hit, Id::unique(("link", i, n)), Sense::click());
                 name_for_reader(&link, name);
                 let lit = link.hovered() || link.has_focus();
-                let shown = line(ui, pos2(left, y), name, 13.5, if lit { ACCENT } else { DIM }, room);
+                let shown = line(ui, pos2(left, y), name, 14.0, if lit { ACCENT } else { DIM }, room);
                 if lit {
                     ui.painter().hline(shown.x_range(), shown.bottom(), Stroke::new(1.0, ACCENT));
                 }
@@ -738,7 +755,7 @@ impl Window {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().button_padding = vec2(14.0, 7.0);
                     let name = tr(("Вернуть как было", "Undo changes", "Anulează modificările"));
-                    if ui.button(RichText::new(name).size(13.0)).clicked() {
+                    if ui.button(RichText::new(name).size(14.0)).clicked() {
                         undo = std::mem::take(&mut own.journal);
                     }
                 });
@@ -768,6 +785,7 @@ impl Window {
             }
             egui::Frame::new()
                 .fill(CARD)
+                .stroke(EDGE)
                 .corner_radius(CornerRadius::same(14))
                 .inner_margin(Margin::symmetric(20, 16))
                 .show(ui, |ui| {
@@ -799,7 +817,7 @@ impl Window {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding = vec2(14.0, 7.0);
             open_old = ui.button(tr(("Старое окно", "Classic window", "Fereastra clasică"))).clicked();
-            ui.label(RichText::new(tr(rest)).size(13.0).color(DIM));
+            ui.label(RichText::new(tr(rest)).size(14.0).color(DIM));
         });
         for (knob, value) in apply {
             if let Some(Some(old)) = own.values.get(&knob) {
@@ -833,7 +851,7 @@ impl OwnPage {
                 ui.label(name);
             }
             if !hint.is_empty() {
-                ui.label(RichText::new(hint).size(12.5).color(DIM));
+                ui.label(RichText::new(hint).size(13.5).color(DIM));
             }
         };
         let picked = match &row.kind {
@@ -863,9 +881,9 @@ impl OwnPage {
                             picked = (done && Some(new) != value).then_some(new);
                         }
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(tr(*left)).size(12.5).color(DIM));
+                            ui.label(RichText::new(tr(*left)).size(13.5).color(DIM));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(RichText::new(tr(*right)).size(12.5).color(DIM));
+                                ui.label(RichText::new(tr(*right)).size(13.5).color(DIM));
                             });
                         });
                     });

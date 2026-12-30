@@ -46,7 +46,7 @@ impl Programs {
             let total: u64 = rows.iter().filter_map(|i| all[*i].size).sum();
             let count = tr(("Программ", "Programs", "Programe"));
             ui.label(
-                RichText::new(format!("{count}: {}, {}", rows.len(), programs::size(total))).size(13.0).color(DIM),
+                RichText::new(format!("{count}: {}, {}", rows.len(), programs::size(total))).size(14.0).color(DIM),
             );
         });
         if rows.is_empty() {
@@ -54,9 +54,12 @@ impl Programs {
             return None;
         }
         let mut picked = None;
-        egui::Frame::new().fill(CARD).corner_radius(CornerRadius::same(14)).inner_margin(Margin::same(6)).show(
-            ui,
-            |ui| {
+        egui::Frame::new()
+            .fill(CARD)
+            .stroke(EDGE)
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::same(6))
+            .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for program in rows.into_iter().map(|i| &all[i]) {
                     let open = self.chosen.as_ref() == Some(&program.id);
@@ -68,8 +71,7 @@ impl Programs {
                         picked = Some((program.clone(), action));
                     }
                 }
-            },
-        );
+            });
         picked
     }
 }
@@ -95,7 +97,7 @@ fn row(ui: &mut Ui, program: &Program, icon: Option<&egui::TextureHandle>, open:
         if rect.width() > 460.0 {
             let at = pos2(right, rect.center().y);
             let text = text.unwrap_or_default();
-            ui.painter().text(at, egui::Align2::RIGHT_CENTER, text, FontId::proportional(13.0), DIM);
+            ui.painter().text(at, egui::Align2::RIGHT_CENTER, text, FontId::proportional(14.0), DIM);
             right -= wide;
         }
     };
@@ -106,7 +108,7 @@ fn row(ui: &mut Ui, program: &Program, icon: Option<&egui::TextureHandle>, open:
     let note: Vec<&str> = note.into_iter().filter(|t| !t.is_empty()).collect();
     let y = if note.is_empty() { rect.center().y } else { rect.top() + 19.0 };
     line(ui, pos2(left, y), &program.name, 14.5, TEXT, right - left);
-    line(ui, pos2(left, rect.top() + 38.0), &note.join(" · "), 12.5, DIM, right - left);
+    line(ui, pos2(left, rect.top() + 38.0), &note.join(" · "), 13.5, DIM, right - left);
     response.clicked()
 }
 
@@ -148,7 +150,7 @@ fn buttons(ui: &mut Ui, program: &Program, sure: &mut bool) -> Option<Action> {
                     "This program cannot be uninstalled from here",
                     "Acest program nu poate fi dezinstalat de aici",
                 ));
-                ui.label(RichText::new(text).size(13.0).color(DIM));
+                ui.label(RichText::new(text).size(14.0).color(DIM));
             }
         });
     });
